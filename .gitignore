@@ -1,0 +1,17 @@
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+node_modules/
+dist/
+.env
+frontend/.env
+*.log
+temp/
+*.db
+*.sqlite
+*.sqlite3
+.pytest_cache/
+.DS_Store
+Thumbs.db
