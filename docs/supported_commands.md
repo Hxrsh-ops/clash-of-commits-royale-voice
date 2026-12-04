@@ -1,15 +1,62 @@
 # Voice: supported commands and contract (Member 1)
 
-Voice converts spoken phrases into `Command` dataclasses; the controller never parses text.
+Voice converts speech into validated actions; the controller never parses text.
+There are two kinds of action:
 
-Pattern: `<card> <location>` in any order, with optional filler words
-(drop, play, put, the, in, on, at, please, ...). Chain instructions with
-`then` / `and` / `next`; order is preserved.
+- **Deploy** a card in battle -> `Command(card, location, ...)` on the `CommandQueue`
+- **UI** button/menu action anywhere in the game -> `UiCommand(action, number, ...)`
 
-Example: "Valk middle, then Fireball right bridge"
--> `valkyrie @ middle` (order 1), `fireball @ right_bridge` (order 2)
+## The command dictionary (data/command_grammar.json)
 
-## Cards (data/card_aliases.json, flat `{"phrase": "card_id"}`)
+Speech is split into clauses on `then` / `and` / `next` / `also` / `after`.
+Each word in a clause is classified, fillers are dropped, and the remaining
+sequence must **exactly** match one pattern. Anything else is ignored.
+
+| Pattern | Example | Result |
+|---|---|---|
+| `CARD LOCATION` | "drop valk in the middle" | deploy valkyrie @ middle |
+| `UI` | "open shop" | `tab_shop` |
+| `UI NUMBER` | "deck two" | `select_deck(2)` |
+
+Ignored (reported as `rejected` events with a reason, never passed on):
+
+| Said | Reason |
+|---|---|
+| "valk" | `not a command pattern: CARD` (no area) |
+| "middle valk" | `not a command pattern: LOCATION CARD` (troop must come first) |
+| "valk hog middle" | `not a command pattern: CARD CARD LOCATION` |
+| "valk banana middle" / "bro pass the charger" | `unknown words: ...` |
+| "valk [unclear] middle" | `unknown words: (unclear)` |
+| "deck" | `select_deck needs a number` |
+
+Fillers (ignored inside a clause): drop, play, put, deploy, cast, send, place,
+throw, use, the, a, an, in, on, at, to, into, of, it, my, go, please, now,
+quickly, open, tap, click, press, select, hit, show, view.
+Numbers: one … eight, first … fifth.
+
+To allow another shape (e.g. area before troop), add it to `patterns`, e.g.
+`"deploy": ["CARD LOCATION", "LOCATION CARD"]`.
+
+### When a command is passed
+
+A clause is passed **only when it is complete**: its pattern matches and no
+further word could still change it into a different valid command.
+
+- "valk middle" -> passed immediately (nothing longer starts with "middle")
+- "valk left" -> waits; could still become "left back"
+- "battle" -> waits; could become "battle log"
+- "deck" -> waits for the number; "open chest" waits in case a number follows
+- A clause ended by "then" or by the end of the sentence is decided right away.
+
+The recognizer ends a sentence after a short silence; that only closes the
+sentence. Nothing incomplete or invalid is passed because time ran out.
+Each clause is passed once per sentence; an invalid clause doesn't block the
+valid clauses around it ("banana middle then valk middle" -> only valkyrie).
+
+Unclear noise **around** commands is tolerated ("[unk] valk middle"); unclear
+words **inside** a command make it invalid.
+
+## Cards (data/card_aliases.json)
 
 | Card id | Say |
 |---|---|
@@ -17,18 +64,14 @@ Example: "Valk middle, then Fireball right bridge"
 | fireball | fireball, fire ball |
 | hog_rider | hog rider, hog |
 | musketeer | musketeer, musk, musket |
-| knight | knight |
-| arrows | arrows |
-| skeletons | skeletons, skeleton, skelly |
-| giant | giant |
 | the_log | the log, log |
+| skeletons | skeletons, skeleton, skelly |
+| ice_spirit | ice spirit, spirit |
+| cannon | cannon |
+| knight, giant, arrows, zap, minions | (same word) |
 | mini_pekka | mini pekka, mini |
-| zap | zap |
-| minions | minions |
 
-Edit this file to match the team's final eight-card deck.
-
-## Locations (data/location_aliases.json) — controller maps these ids to positions
+## Locations (data/location_aliases.json)
 
 | Location id | Say |
 |---|---|
@@ -41,74 +84,86 @@ Edit this file to match the team's final eight-card deck.
 | left_tower | left tower, enemy left tower, left princess |
 | right_tower | right tower, enemy right tower, right princess |
 
-## Control words (not Commands, highest priority)
+## UI actions (data/ui_actions.json)
+
+| Action id | Say | Number | Screen |
+|---|---|---|---|
+| start_battle | battle, start battle, start match, find match | – | lobby |
+| training_camp | training, training camp, practice | – | lobby |
+| party_mode | party, party mode | – | lobby |
+| mode_2v2 | two versus two, team battle | – | lobby |
+| friendly_battle | friendly battle | – | clan |
+| tab_shop / tab_cards / tab_home / tab_clan / tab_events | shop, store / cards, collection / home, lobby, main menu / clan, social / events, tournaments | – | menus |
+| select_deck | deck N, switch deck N | required | cards, lobby |
+| select_chest | chest N | required | lobby |
+| open_chest | open chest, unlock chest, unlock (+ optional N) | optional | lobby |
+| collect_reward | collect, claim, collect reward | – | rewards |
+| skip | skip | – | rewards |
+| upgrade_card / card_info | upgrade, upgrade card / info, card info | – | cards |
+| confirm / close / back | yes, confirm / no, close, dismiss / back, go back, return | – | dialogs, menus |
+| ok / play_again / leave | ok, okay, done / play again, rematch / leave, exit | – | results |
+| emote | emote N | required | match |
+| scroll_up/down/left/right | scroll up / down / left / right | – | menus |
+| open_settings, open_profile, open_trophy_road, open_quests, open_chat, open_battle_log, open_leaderboard | settings, profile, trophy road, quests / missions, chat, battle log, leaderboard | – | menus |
+
+Purchases (buy, gems, offers) are deliberately **not** voice actions.
+"cancel" always means pause (safety); use "close" / "no" for a dialog's cancel button.
+
+## Control words (highest priority, not actions)
 
 | Say | Action |
 |---|---|
-| pause, cancel, stop | `CommandQueue.pause()`: clears pending plays, rejects new ones. Any play in the same utterance is dropped. |
+| pause, cancel, stop | `CommandQueue.pause()`: clears pending plays; anything else in the sentence is dropped |
 | resume | `CommandQueue.resume()` |
-
-## Behaviour
-
-- **Commit once:** each instruction is submitted once, as soon as its card and
-  location are certain on partial speech. "valk left" waits, because it could
-  still become "left back". Final results never resubmit it.
-- **Ambiguity is rejected, not guessed:** two different cards ("valk hog middle")
-  or two locations ("valk middle left") in one clause -> `rejected` event, other
-  clauses in the sentence still play.
-- **Conservative fuzzy matching:** only words of 6+ letters, similarity >= 85, and
-  no correction when two different words are nearly as close. Common accent slips
-  are mapped explicitly ("walk" -> valk, "hug" -> hog, "night" -> knight).
-- **Silence / chatter:** empty or `[unk]` results and sentences without a card and
-  location produce no commands.
-- **Repeats:** a stutter ("valk valk middle") is one command; a repeated instruction
-  ("skelly middle then skelly middle") is two.
 
 ## Output contract
 
-### Command queue (core/schemas.py, controller/command_queue.py — unchanged)
+### Deploys -> `CommandQueue.submit(Command(card, location, timestamp, confidence))`
 
-Each instruction: `CommandQueue.submit(Command(card, location, timestamp, confidence))`
+- `timestamp` = speech end of that instruction (`time.monotonic()` of the audio chunk
+  that completed it). `confidence` = Vosk word confidence on final results, else `None`.
+- Queue order = spoken order. `Command.id` is generated by `core/schemas.py`.
 
-- `timestamp` = `speech_end_s` = `time.monotonic()` of the audio chunk that completed
-  the instruction (includes Vosk's endpoint delay when it fires on a final result).
-- `confidence` = Vosk average word confidence on final results, `None` on partials.
-- Queue order = spoken order.
+### UI -> `VoiceService(on_ui_command=callback)` receives `UiCommand`
 
-### Events for dashboard / overlay (`VoiceService(on_event=...)`)
+```python
+UiCommand(action="select_deck", number=2, timestamp=..., confidence=..., id="...")
+```
+
+Defined in `voice/parser.py` for now. **Needs Member 3:** move it to
+`core/schemas.py` (or agree on a shape) and wire `on_ui_command` to an executor that
+maps each action id to a button position per screen, checking the screen with vision
+first (the `screens` field in `data/ui_actions.json` lists where each action applies).
+
+### Events (`VoiceService(on_event=...)`)
 
 ```json
 {"type":"transcript","text":"valk middle","final":false,"t_s":100.0}
-{"type":"command","id":"b1-1","batch":"b1","order":1,"card":"valkyrie","location":"middle","speech_end_s":100.0,"confidence":null,"accepted":true}
-{"type":"command","id":"b1-2","batch":"b1","order":2,"card":"fireball","location":"right_bridge","speech_end_s":100.4,"confidence":0.91,"accepted":true}
-{"type":"rejected","batch":"b2","text":"valk hog middle","reason":"ambiguous card","t_s":103.2}
+{"type":"command","id":"<Command.id>","batch":"b1","order":1,"card":"valkyrie","location":"middle","speech_end_s":100.0,"confidence":null,"accepted":true}
+{"type":"ui_command","id":"<UiCommand.id>","batch":"b1","order":2,"action":"emote","number":2,"speech_end_s":100.4,"confidence":0.91,"accepted":true}
+{"type":"rejected","batch":"b2","text":"valk hog middle","reason":"not a command pattern: CARD CARD LOCATION","t_s":103.2}
 {"type":"control","action":"pause","t_s":105.0}
 ```
 
-`accepted` is false when the queue refused it (paused, full or duplicate).
-A failing event consumer is logged and never stalls the voice worker.
+`order` counts deploys and UI actions together in spoken order. Transcripts never
+contain `[unk]`. A failing event consumer is logged and never stalls voice.
 
-Voice command events use the queued Command.id. Controller results reference the same identifier as command_id. Batch and order describe the instruction's position within a spoken utterance.
+## Vocabulary check
 
-## Testing
-
-```
-python -m pytest tests/test_voice.py tests/test_voice_recorded.py -q --noconftest
-python -m voice.voice_service                       # live microphone test
-python scripts/record_voice_sample.py valk_mid_fireball_right --expect valkyrie:middle fireball:right_bridge
-python scripts/replay_voice.py tests/fixtures/voice/valk_mid_fireball_right.wav
-```
-
-`tests/test_voice_recorded.py` replays every `tests/fixtures/voice/*.wav` against its
-`.json` expectations; it is skipped until the Vosk model is in `models/vosk/`.
-Record samples with different speakers/accents and with game audio playing.
-
-Every alias word must exist in the Vosk model's vocabulary, or Vosk silently ignores it.
-Check after editing the alias files:
+Every word must exist in the Vosk model's vocabulary, or Vosk ignores it.
+After editing any data file:
 
 ```
 python -c "import json;from vosk import Model,KaldiRecognizer,SetLogLevel;from voice.parser import _load;from voice.recognizer import build_grammar;SetLogLevel(0);KaldiRecognizer(Model('models/vosk'),16000,json.dumps(build_grammar(_load('card_aliases.json'),_load('location_aliases.json'))))"
 ```
 
-Any `Ignoring word missing in vocabulary` warning names a word to replace
-(e.g. "skellies" and "peka" are not in vosk-model-small-en-us-0.15; "skelly" and "pekka" are).
+Any `Ignoring word missing in vocabulary` warning names a word to replace.
+
+## Testing
+
+```
+python -m pytest tests/test_voice.py tests/test_voice_grammar.py tests/test_voice_recorded.py -q
+python -m voice.voice_service                       # live microphone test
+python scripts/record_voice_sample.py valk_mid_fireball_right --expect valkyrie:middle fireball:right_bridge
+python scripts/replay_voice.py tests/fixtures/voice/valk_mid_fireball_right.wav
+```
