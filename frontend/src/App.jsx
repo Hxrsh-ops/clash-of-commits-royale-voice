@@ -1,101 +1,135 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Bot,
-  ChevronLeft,
-  ChevronRight,
-  Crown,
-  Flame,
-  Gamepad2,
-  Mic,
-  MicOff,
-  Play,
-  Shield,
-  Smartphone,
-  Sparkles,
-  Swords,
-  Tv,
-  Volume2,
-  VolumeX,
-  Zap,
+  ArrowUpRight, AudioLines, Bot, Check, ChevronDown, CircleHelp,
+  Gamepad2, Headphones, Loader2, RefreshCw, ScanLine, Send,
+  Shield, Smartphone, Sparkles, Volume2, VolumeX, Zap,
 } from 'lucide-react'
+import TelemetryHud from './TelemetryHud'
 
-const STATUS_STYLE = {
-  executed: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300',
-  queued: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
-  cancelled: 'border-rose-500/40 bg-rose-500/10 text-rose-300',
-  ignored: 'border-slate-700/70 bg-slate-900/60 text-slate-400',
+const HOME_COMMANDS = [
+  ['Start Battle', 'start battle', true],
+  ['Switch Mode', 'switch mode', false],
+  ['Open Decks', 'open decks', false],
+  ['Open Shop', 'open shop', false],
+  ['Open Events', 'open events', false],
+  ['Open Social', 'open social', false],
+  ['Tap OK', 'tap ok', false],
+  ['Click Cancel', 'click cancel', false],
+  ['Go Back', 'go back', false],
+]
+
+const DECKS_COMMANDS = [
+  ['Back to Home', 'go home', true],
+  ['Deck 1', 'deck 1', false],
+  ['Deck 2', 'deck 2', false],
+  ['Deck 3', 'deck 3', false],
+  ['Open Shop', 'open shop', false],
+  ['Go Back', 'go back', false],
+]
+
+const BATTLE_COMMANDS = [
+  ['Defend Left', 'defend left', false],
+  ['Defend Right', 'defend right', false],
+  ['Attack Left', 'attack left', false],
+  ['Attack Right', 'attack right', false],
+  ['Counter Air', 'counter air', false],
+  ['Use Ability', 'use ability', false],
+  ['Good Game', 'good game', false],
+  ['Cancel Queue', 'cancel queue', false],
+]
+
+function encodeWav16k(chunks, inputRate) {
+  let totalLen = 0
+  for (const c of chunks) totalLen += c.length
+  if (!totalLen) return null
+  const merged = new Float32Array(totalLen)
+  let offset = 0
+  for (const c of chunks) { merged.set(c, offset); offset += c.length }
+  const ratio = inputRate / 16000
+  const outLen = Math.max(1, Math.round(totalLen / ratio))
+  const pcm = new Int16Array(outLen)
+  for (let i = 0; i < outLen; i += 1) {
+    const idx = Math.min(totalLen - 1, Math.round(i * ratio))
+    const s = Math.max(-1, Math.min(1, merged[idx]))
+    pcm[i] = s < 0 ? s * 32768 : s * 32767
+  }
+  const buf = new ArrayBuffer(44 + pcm.byteLength)
+  const view = new DataView(buf)
+  const writeStr = (pos, str) => { for (let i = 0; i < str.length; i += 1) view.setUint8(pos + i, str.charCodeAt(i)) }
+  writeStr(0, 'RIFF')
+  view.setUint32(4, 36 + pcm.byteLength, true)
+  writeStr(8, 'WAVE')
+  writeStr(12, 'fmt ')
+  view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true)
+  view.setUint16(22, 1, true)
+  view.setUint32(24, 16000, true)
+  view.setUint32(28, 32000, true)
+  view.setUint16(32, 2, true)
+  view.setUint16(34, 16, true)
+  writeStr(36, 'data')
+  view.setUint32(40, pcm.byteLength, true)
+  new Uint8Array(buf, 44).set(new Uint8Array(pcm.buffer))
+  return new Blob([buf], { type: 'audio/wav' })
 }
 
-function TrainerSwitch({ label, sub, active, onToggle, accent = 'gold' }) {
-  const activeStyle =
-    accent === 'emerald'
-      ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-200'
-      : 'bg-[#f5b731]/15 border-[#f5b731]/60 text-[#f5b731]'
-
-  return (
-    <button
-      onClick={onToggle}
-      className={`w-full flex items-center justify-between rounded-xl border px-3 py-2 text-left transition ${
-        active ? activeStyle : 'border-[#232b42] bg-[#0b101b] text-slate-400 hover:border-slate-600'
-      }`}
-    >
-      <div>
-        <div className="text-xs font-bold tracking-wide">{label}</div>
-        {sub && <div className="text-[10px] opacity-75">{sub}</div>}
-      </div>
-      <span
-        className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded ${
-          active ? 'bg-black/40' : 'bg-slate-800 text-slate-500'
-        }`}
-      >
-        {active ? 'ON' : 'OFF'}
-      </span>
-    </button>
-  )
-}
+function StatusDot({ active }) { return <i className={`status-dot ${active ? 'is-live' : ''}`} /> }
 
 export default function App() {
-  const [sidebarOpen, setSidebarOpen] = useState(true)
-  const [tab, setTab] = useState('trainer')
   const [gameState, setGameState] = useState(null)
   const [queue, setQueue] = useState([])
   const [events, setEvents] = useState([])
-  const [transcript, setTranscript] = useState({
-    raw_text: '',
-    consumed_len: 0,
-    is_final: true,
-    audio_level: 0,
-    speech_active: false,
-  })
-  const [voiceStatus, setVoiceStatus] = useState({
-    armed: false,
-    engine: 'vosk_en_in',
-    device_index: null,
-    awake: true,
-    require_wake_word: false,
-    ambient_rms: 0.008,
-    error: null,
-  })
+  const [transcript, setTranscript] = useState({ raw_text: '', consumed_len: 0, audio_level: 0, speech_active: false })
+  const [voice, setVoice] = useState({ armed: false, engine: 'faster_whisper', awake: true, require_wake_word: false, error: null })
+  const [voiceMode, setVoiceMode] = useState('gemini_voice')
+  const [handsFreeOn, setHandsFreeOn] = useState(false)
+  const [voiceErr, setVoiceErr] = useState('')
+  const [aiReply, setAiReply] = useState('')
   const [micDevices, setMicDevices] = useState([])
   const [selectedMic, setSelectedMic] = useState('')
-  const [chimesEnabled, setChimesEnabled] = useState(true)
-  const [manualText, setManualText] = useState('deploy valkyrie in the middle and then defend right')
-  const [lexiProfile, setLexiProfile] = useState(null)
-  const [scanning, setScanning] = useState(false)
+  const [metrics, setMetrics] = useState({})
+  const [fpsHistory, setFpsHistory] = useState([])
+  const [latencyHistory, setLatencyHistory] = useState([])
+  const [tab, setTab] = useState('live')
+  const [manualText, setManualText] = useState('')
+  const [profile, setProfile] = useState(null)
+  const [scanBusy, setScanBusy] = useState(false)
+  const [coachBusy, setCoachBusy] = useState(false)
+  const [connectBusy, setConnectBusy] = useState(false)
+  const [coach, setCoach] = useState(null)
   const [calPreview, setCalPreview] = useState(null)
-  const [coachReport, setCoachReport] = useState(null)
-  const [coachLoading, setCoachLoading] = useState(false)
   const [wsConnected, setWsConnected] = useState(false)
+  const [showAllActions, setShowAllActions] = useState(false)
+  const [deployLane, setDeployLane] = useState('middle')
+  const [actionFlash, setActionFlash] = useState({ key: '', status: '', msg: '' })
+  const [chimes, setChimes] = useState(true)
+  const [notice, setNotice] = useState('')
 
   const wsRef = useRef(null)
-  const chimesRef = useRef(true)
+  const audioCtxRef = useRef(null)
+  const audioStreamRef = useRef(null)
+  const preRollRef = useRef([])
+  const speechChunksRef = useRef([])
+  const vadActiveRef = useRef(false)
+  const vadSpeakingRef = useRef(false)
+  const vadSilenceRef = useRef(0)
+  const vadAmbientRef = useRef(0.006)
+  const sendingVoiceRef = useRef(false)
+  const flashTimerRef = useRef(null)
+  const chimeRef = useRef(true)
 
-  useEffect(() => {
-    chimesRef.current = chimesEnabled
-  }, [chimesEnabled])
+  useEffect(() => { chimeRef.current = chimes }, [chimes])
 
-  const playChime = (status) => {
-    if (!chimesRef.current) return
+  const flashButton = useCallback((key, status, msg) => {
+    window.clearTimeout(flashTimerRef.current)
+    setActionFlash({ key, status, msg })
+    if (status !== 'sending') {
+      flashTimerRef.current = window.setTimeout(() => setActionFlash({ key: '', status: '', msg: '' }), 1800)
+    }
+  }, [])
+
+  const playChime = useCallback((status) => {
+    if (!chimeRef.current) return
     try {
       const Ctx = window.AudioContext || window.webkitAudioContext
       if (!Ctx) return
@@ -103,614 +137,572 @@ export default function App() {
       const osc = ctx.createOscillator()
       const gain = ctx.createGain()
       osc.type = 'sine'
-      osc.frequency.value =
-        status === 'wake' ? 1046 : status === 'executed' ? 920 : status === 'queued' ? 540 : 280
-      gain.gain.setValueAtTime(0.05, ctx.currentTime)
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.08)
-      osc.connect(gain)
-      gain.connect(ctx.destination)
-      osc.start()
-      osc.stop(ctx.currentTime + 0.08)
-    } catch {
-      // ignore
-    }
-  }
+      osc.frequency.value = status === 'executed' ? 880 : status === 'queued' ? 570 : 310
+      gain.gain.setValueAtTime(0.035, ctx.currentTime)
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.07)
+      osc.connect(gain); gain.connect(ctx.destination); osc.start(); osc.stop(ctx.currentTime + 0.07)
+      window.setTimeout(() => ctx.close(), 150)
+    } catch { /* Sound is optional. */ }
+  }, [])
 
   useEffect(() => {
-    let cancelled = false
+    let stopped = false
+    let retry
     const connect = () => {
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-      const ws = new WebSocket(`${proto}//${window.location.host}/ws/events`)
+      const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+      const ws = new WebSocket(`${scheme}//${window.location.host}/ws/events`)
       wsRef.current = ws
-      ws.onopen = () => {
-        if (!cancelled) setWsConnected(true)
-      }
-      ws.onclose = () => {
-        if (!cancelled) {
-          setWsConnected(false)
-          setTimeout(connect, 1200)
-        }
-      }
-      ws.onmessage = (msg) => {
+      ws.onopen = () => { if (!stopped) setWsConnected(true) }
+      ws.onclose = () => { if (!stopped) { setWsConnected(false); retry = window.setTimeout(connect, 1200) } }
+      ws.onmessage = ({ data }) => {
         try {
-          const data = JSON.parse(msg.data)
-          if (data.type === 'init') {
-            setGameState(data.state)
-            if (Array.isArray(data.history)) setEvents(data.history.slice().reverse())
-          } else if (data.type === 'tick') {
-            setGameState(data.state)
-            setQueue(data.queue || [])
-            if (data.transcript) setTranscript(data.transcript)
-            if (data.voice) setVoiceStatus(data.voice)
-            if (data.new_events?.length) {
-              data.new_events.forEach((ev) => playChime(ev.status))
-              setEvents((prev) => [...data.new_events.slice().reverse(), ...prev].slice(0, 35))
-            }
-          } else if (data.type === 'transcript') {
-            if (data.transcript) setTranscript(data.transcript)
-            if (data.events?.length) {
-              data.events.forEach((ev) => {
-                if (ev.card_name === 'LEXI' && ev.zone === 'wake') {
-                  setSidebarOpen(true)
-                  playChime('wake')
-                } else if (ev.card_name === 'LEXI' && ev.zone === 'sleep') {
-                  setSidebarOpen(false)
-                  playChime('cancelled')
-                } else {
-                  playChime(ev.status)
-                }
-              })
-              setEvents((prev) => [...data.events.slice().reverse(), ...prev].slice(0, 35))
+          const msg = JSON.parse(data)
+          if (msg.type === 'init') { setGameState(msg.state); setEvents((msg.history || []).slice().reverse()) }
+          if (msg.type === 'tick') {
+            setGameState(msg.state); setQueue(msg.queue || [])
+            if (msg.transcript && !vadActiveRef.current) setTranscript(msg.transcript)
+            if (msg.voice) setVoice(msg.voice)
+            if (msg.new_events?.length) {
+              msg.new_events.forEach((ev) => playChime(ev.status))
+              setEvents((old) => [...msg.new_events.slice().reverse(), ...old].slice(0, 40))
             }
           }
-        } catch {
-          // ignore
-        }
+          if (msg.type === 'transcript') {
+            if (msg.transcript) setTranscript((prev) => ({ ...prev, ...msg.transcript }))
+            if (msg.ai_reply) setAiReply(msg.ai_reply)
+            if (msg.events?.length) {
+              msg.events.forEach((ev) => playChime(ev.status))
+              setEvents((old) => [...msg.events.slice().reverse(), ...old].slice(0, 40))
+            }
+          }
+        } catch { /* Ignore malformed status events. */ }
       }
     }
     connect()
-    return () => {
-      cancelled = true
-      wsRef.current?.close()
-    }
-  }, [])
+    return () => { stopped = true; window.clearTimeout(retry); wsRef.current?.close() }
+  }, [playChime])
 
   useEffect(() => {
-    fetch('/api/lexi/profile')
-      .then((r) => r.json())
-      .then((d) => {
-        if (d.profile) setLexiProfile(d.profile)
-      })
-      .catch(() => {})
-
-    fetch('/api/voice/devices')
-      .then((r) => r.json())
-      .then((d) => {
-        if (Array.isArray(d.devices)) {
-          setMicDevices(d.devices)
-          const def = d.devices.find((x) => x.is_default)
-          if (def) setSelectedMic(String(def.index))
-        }
-      })
-      .catch(() => {})
+    fetch('/api/voice/devices').then((r) => r.json()).then((d) => {
+      setMicDevices(d.devices || [])
+      if (d.selected !== null && d.selected !== undefined) setSelectedMic(String(d.selected))
+      else { const def = d.devices?.find((x) => x.is_default); if (def) setSelectedMic(String(def.index)) }
+    }).catch(() => {})
+    fetch('/api/lexi/profile').then((r) => r.json()).then((d) => setProfile(d.profile)).catch(() => {})
+    const poll = () => fetch('/api/diagnostics/stream').then((r) => r.json()).then((d) => {
+      setMetrics(d)
+      setFpsHistory((prev) => [...prev.slice(-29), Number(d.capture_fps || 0)])
+    }).catch(() => {})
+    poll()
+    const id = window.setInterval(poll, 800)
+    return () => window.clearInterval(id)
   }, [])
 
-  const toggleLiveVoice = async () => {
-    await fetch('/api/voice/arm', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ armed: !voiceStatus.armed }),
-    })
-  }
-
-  const changeMic = async (val) => {
-    setSelectedMic(val)
-    await fetch('/api/voice/device', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ device_index: val === '' ? null : Number(val) }),
-    })
-  }
-
-  const toggleWakeMode = async () => {
-    const next = !voiceStatus.require_wake_word
-    await fetch('/api/lexi/wake', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ require_wake_word: next, awake: !next }),
-    })
-  }
-
-  const launchScrcpyAndCalibrate = async () => {
-    await fetch('/api/scrcpy/launch', { method: 'POST' })
-    setTimeout(async () => {
-      const res = await fetch('/api/calibration/auto-scrcpy', { method: 'POST' })
+  const request = useCallback(async (url, body, method = 'POST') => {
+    try {
+      const res = await fetch(url, { method, ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}) })
       const data = await res.json()
-      if (data.ok) {
-        const prev = await fetch('/api/calibration/preview')
-        setCalPreview(await prev.json())
+      if (!res.ok || data.error) setNotice(data.error || `Request failed (${res.status})`)
+      else setNotice('')
+      return data
+    } catch { setNotice('LEXI backend is not reachable. Run .\\launch_lexi_app.ps1 and retry.'); return null }
+  }, [])
+
+  const sendWavClip = useCallback(async (chunks, sampleRate) => {
+    if (!chunks.length || sendingVoiceRef.current) return
+    const wav = encodeWav16k(chunks, sampleRate)
+    if (!wav || wav.size < 2400) return
+    sendingVoiceRef.current = true
+    flashButton('voice', 'sending', 'Understanding voice…')
+    try {
+      const res = await fetch('/api/voice/transcribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'audio/wav' },
+        body: wav,
+      })
+      const d = await res.json()
+      if (d.error) {
+        setVoiceErr(d.error)
+        flashButton('voice', 'err', d.error)
+      } else if (d.text) {
+        setVoiceErr('')
+        setTranscript((t) => ({ ...t, raw_text: d.text, consumed_len: d.events?.length ? d.text.length : 0 }))
+        if (d.ai_reply) setAiReply(d.ai_reply)
+        const ev = d.events?.[d.events.length - 1]
+        if (ev) {
+          flashButton('voice', ev.status === 'executed' ? 'ok' : 'err', `"${d.text}" → ${ev.reason || ev.zone}`)
+        } else if (d.ai_reply) {
+          flashButton('voice', 'ok', d.ai_reply)
+        } else {
+          flashButton('voice', 'err', `Heard "${d.text}"`)
+        }
+      } else {
+        flashButton('voice', '', '')
       }
-    }, 1800)
+    } catch {
+      setVoiceErr('Could not reach LEXI voice backend.')
+      flashButton('voice', 'err', 'Backend unreachable')
+    } finally {
+      sendingVoiceRef.current = false
+    }
+  }, [flashButton])
+
+  const stopHandsFreeMic = useCallback(() => {
+    vadActiveRef.current = false
+    vadSpeakingRef.current = false
+    preRollRef.current = []
+    speechChunksRef.current = []
+    setHandsFreeOn(false)
+    if (audioStreamRef.current) {
+      audioStreamRef.current.getTracks().forEach((t) => t.stop())
+      audioStreamRef.current = null
+    }
+    if (audioCtxRef.current) {
+      try { audioCtxRef.current.close() } catch { /* ignore */ }
+      audioCtxRef.current = null
+    }
+    setTranscript((t) => ({ ...t, speech_active: false, audio_level: 0 }))
+  }, [])
+
+  const startHandsFreeMic = useCallback(async () => {
+    stopHandsFreeMic()
+    setVoiceErr('')
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      })
+      audioStreamRef.current = stream
+      const Ctx = window.AudioContext || window.webkitAudioContext
+      const ctx = new Ctx()
+      audioCtxRef.current = ctx
+      const src = ctx.createMediaStreamSource(stream)
+      // Voice bandpass filter: strips AC/fan hum (<180Hz) & keyboard/hall hiss (>3600Hz)
+      const hp = ctx.createBiquadFilter()
+      hp.type = 'highpass'
+      hp.frequency.value = 180
+      const lp = ctx.createBiquadFilter()
+      lp.type = 'lowpass'
+      lp.frequency.value = 3600
+      const proc = ctx.createScriptProcessor(2048, 1, 1)
+
+      vadActiveRef.current = true
+      setHandsFreeOn(true)
+
+      proc.onaudioprocess = (ev) => {
+        if (!vadActiveRef.current) return
+        const ch = new Float32Array(ev.inputBuffer.getChannelData(0))
+        let sum = 0
+        for (let i = 0; i < ch.length; i += 1) sum += ch[i] * ch[i]
+        const rms = Math.sqrt(sum / ch.length)
+
+        // Adaptive threshold with 400ms pre-roll ring buffer (never chops first word!)
+        const threshold = Math.max(0.015, vadAmbientRef.current * 2.2)
+        const isSpeech = rms > threshold
+        setTranscript((t) => ({
+          ...t,
+          audio_level: Math.min(1, rms * 16),
+          speech_active: isSpeech || vadSpeakingRef.current,
+        }))
+
+        if (!vadSpeakingRef.current) {
+          preRollRef.current.push(ch)
+          if (preRollRef.current.length > 9) preRollRef.current.shift()
+          if (isSpeech) {
+            vadSpeakingRef.current = true
+            vadSilenceRef.current = 0
+            speechChunksRef.current = [...preRollRef.current]
+            preRollRef.current = []
+          } else {
+            vadAmbientRef.current = 0.94 * vadAmbientRef.current + 0.06 * Math.min(rms, 0.018)
+          }
+          return
+        }
+
+        speechChunksRef.current.push(ch)
+        if (isSpeech) {
+          vadSilenceRef.current = 0
+          if (speechChunksRef.current.length >= 60) {
+            const clip = speechChunksRef.current.slice()
+            speechChunksRef.current = []
+            vadSpeakingRef.current = false
+            sendWavClip(clip, ctx.sampleRate)
+          }
+        } else {
+          vadSilenceRef.current += 1
+          if (vadSilenceRef.current >= 8) { // Fast ~360ms end-of-speech trigger
+            const clip = speechChunksRef.current.slice()
+            speechChunksRef.current = []
+            vadSpeakingRef.current = false
+            vadSilenceRef.current = 0
+            if (clip.length >= 5) sendWavClip(clip, ctx.sampleRate)
+          }
+        }
+      }
+      src.connect(hp)
+      hp.connect(lp)
+      lp.connect(proc)
+      proc.connect(ctx.destination)
+    } catch (e) {
+      setVoiceErr(`Mic permission blocked: ${e.message}`)
+      stopHandsFreeMic()
+    }
+  }, [sendWavClip, stopHandsFreeMic])
+
+  useEffect(() => () => stopHandsFreeMic(), [stopHandsFreeMic])
+
+  const sendCommand = async (text, buttonKey = '') => {
+    if (!text.trim()) return
+    const key = buttonKey || text
+    flashButton(key, 'sending', `Sending "${text.trim()}"…`)
+    const d = await request('/api/command/text', { text: text.trim(), is_final: true, asr_ms: 0, bypass_wake: true })
+    if (!d) { flashButton(key, 'err', 'Backend unreachable'); return }
+    if (d.ai_reply) setAiReply(d.ai_reply)
+    const ev = d.events?.[d.events.length - 1]
+    if (ev) {
+      const ok = ev.status === 'executed' || ev.status === 'queued'
+      flashButton(key, ok ? 'ok' : 'err', `${ev.reason || `${ev.card_name} → ${ev.zone}`} (${ev.latency?.total_ms ?? 0} ms)`)
+    } else if (d.ai_reply) {
+      flashButton(key, 'ok', d.ai_reply)
+    } else {
+      flashButton(key, 'err', `No command matched "${text.trim()}"`)
+    }
   }
 
-  const runTextCommand = async (text) => {
-    await fetch('/api/command/stream-demo', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, step_delay_ms: 110 }),
-    })
+  const connectPhone = async () => {
+    setConnectBusy(true)
+    flashButton('connect', 'sending', 'Launching scrcpy & calibrating…')
+    const d = await request('/api/scrcpy/launch')
+    setConnectBusy(false)
+    if (!d) { flashButton('connect', 'err', 'Backend unreachable'); return }
+    if (!d.device) {
+      setNotice('No authorised Android device found. Check USB cable.')
+      flashButton('connect', 'err', 'No Android device found')
+      return
+    }
+    flashButton('connect', 'ok', `Linked ${d.device} · scrcpy ready`)
+    window.setTimeout(async () => {
+      const cal = await request('/api/calibration/auto-scrcpy')
+      if (cal?.ok) setCalPreview(await request('/api/calibration/preview', null, 'GET'))
+    }, 1000)
   }
 
-  const runNav = async (cmd) => {
-    await fetch('/api/command/text', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: cmd, is_final: true, asr_ms: 0 }),
-    })
+  const isVoiceArmed = voiceMode === 'gemini_voice' ? handsFreeOn : voice.armed
+
+  const toggleVoice = async () => {
+    if (voiceMode === 'gemini_voice') {
+      if (handsFreeOn) stopHandsFreeMic()
+      else {
+        if (voice.armed) await request('/api/voice/arm', { armed: false })
+        startHandsFreeMic()
+      }
+      return
+    }
+    stopHandsFreeMic()
+    await request('/api/voice/engine', { engine: voiceMode })
+    const d = await request('/api/voice/arm', { armed: !voice.armed })
+    if (d) setVoice((v) => ({ ...v, armed: d.armed, engine: d.engine, error: d.error }))
+  }
+
+  const changeVoiceMode = async (nextMode) => {
+    const wasArmed = isVoiceArmed
+    stopHandsFreeMic()
+    if (voice.armed) await request('/api/voice/arm', { armed: false })
+    setVoiceMode(nextMode)
+    setVoiceErr('')
+    if (nextMode === 'gemini_voice') {
+      if (wasArmed) startHandsFreeMic()
+    } else {
+      const d = await request('/api/voice/engine', { engine: nextMode })
+      if (d) setVoice((v) => ({ ...v, engine: d.engine, error: d.error }))
+      if (wasArmed) {
+        const armedRes = await request('/api/voice/arm', { armed: true })
+        if (armedRes) setVoice((v) => ({ ...v, armed: armedRes.armed, engine: armedRes.engine, error: armedRes.error }))
+      }
+    }
+  }
+
+  const changeMic = async (value) => {
+    setSelectedMic(value)
+    await request('/api/voice/device', { device_index: value === '' ? null : Number(value) })
+  }
+
+  const toggleWake = async () => {
+    const d = await request('/api/lexi/wake', { require_wake_word: !voice.require_wake_word, awake: voice.require_wake_word })
+    if (d) setVoice((v) => ({ ...v, ...d }))
+  }
+
+  const toggleMode = async () => {
+    const d = await request('/api/mode', { mode: gameState?.mode === 'scrcpy_adb' ? 'simulation' : 'scrcpy_adb' })
+    if (d) setGameState((s) => ({ ...s, mode: d.mode }))
   }
 
   const scanAccount = async () => {
-    setScanning(true)
-    try {
-      const res = await fetch('/api/lexi/scan-account', { method: 'POST' })
-      const data = await res.json()
-      if (data.ok && data.profile) setLexiProfile(data.profile)
-    } finally {
-      setScanning(false)
+    setScanBusy(true)
+    flashButton('scan', 'sending', 'Scanning phone screen…')
+    const d = await request('/api/lexi/scan-account')
+    setScanBusy(false)
+    if (d?.ok) {
+      setProfile(d.profile)
+      flashButton('scan', 'ok', `Scanned ${d.profile?.player_name || 'profile'} (${d.profile?.detected_deck?.length || 0} cards)`)
+    } else {
+      flashButton('scan', 'err', 'Scan failed — open Home or Decks screen first')
     }
   }
 
-  const fetchCoach = async () => {
-    setCoachLoading(true)
-    try {
-      const res = await fetch('/api/coach/report', { method: 'POST' })
-      setCoachReport(await res.json())
-    } finally {
-      setCoachLoading(false)
-    }
-  }
+  const getCoach = async () => { setCoachBusy(true); setCoach(await request('/api/coach/report')); setCoachBusy(false) }
 
-  const latestExecuted = useMemo(() => events.find((e) => e.status === 'executed'), [events])
-  const elixir = gameState?.elixir ?? 0
+  const latestExecuted = useMemo(() => events.find((e) => e.status === 'executed') || events[0] || null, [events])
+  useEffect(() => {
+    if (!events.length) return
+    const pts = events.slice(0, 20).reverse().map((e) => Number(e.latency?.exec_ms ?? e.latency?.total_ms ?? 0))
+    setLatencyHistory(pts)
+  }, [events])
+
   const ctx = gameState?.screen_context || 'home'
-  const consumedSlice = transcript.raw_text.slice(0, transcript.consumed_len)
-  const pendingSlice = transcript.raw_text.slice(transcript.consumed_len)
+  const isLive = gameState?.mode === 'scrcpy_adb'
+  const showBattleHud = !isLive || ctx === 'battle'
+  const activeCommands = useMemo(() => {
+    if (showAllActions) return [...HOME_COMMANDS.slice(0, 6), ...BATTLE_COMMANDS.slice(0, 6)]
+    if (!isLive || ctx === 'battle') return BATTLE_COMMANDS
+    if (ctx === 'decks') return DECKS_COMMANDS
+    return HOME_COMMANDS
+  }, [ctx, isLive, showAllActions])
 
-  return (
-    <div className="h-screen w-screen overflow-hidden bg-[#070a11] text-stone-100 flex">
-      {/* LEFT MAIN STAGE: Full-Screen Live Clash Royale Broadcast */}
-      <main className="flex-1 h-full flex flex-col bg-[radial-gradient(ellipse_at_top,_#16213e_0%,_#070a11_70%)] relative">
-        <div className="px-5 py-3 border-b border-white/10 bg-[#0c111d]/90 backdrop-blur flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="h-8 w-8 rounded-lg bg-gradient-to-br from-[#f5b731] to-[#d97706] text-[#090c14] flex items-center justify-center shadow-[0_0_16px_rgba(245,183,49,0.4)]">
-              <Tv className="w-4 h-4" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-black tracking-wide text-sm text-white">CLASH ROYALE LIVE STAGE</span>
-                <span className="inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40">
-                  ● {gameState?.stream_source === 'scrcpy_60fps' ? `${gameState.stream_fps} FPS` : 'ADB FALLBACK'}
-                </span>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#f5b731]/15 text-[#f5b731] border border-[#f5b731]/40 uppercase">
-                  SCREEN: {ctx}
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-400">
-                {gameState?.stream_source === 'scrcpy_60fps'
-                  ? '30+ FPS low-latency scrcpy capture active'
-                  : 'Click Mirror 60fps + Calibrate to unlock smooth 30+ FPS stream'}
-              </p>
-            </div>
-          </div>
+  const transcriptDone = transcript.raw_text.slice(0, transcript.consumed_len || 0)
+  const transcriptPending = transcript.raw_text.slice(transcript.consumed_len || 0)
+  const activeVoiceError = voiceMode === 'gemini_voice' ? voiceErr : voice.error
 
-          <button
-            onClick={launchScrcpyAndCalibrate}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[#f5b731] hover:bg-[#fbbf24] text-[#090c14] font-bold px-3.5 py-2 text-xs shadow-lg"
-          >
-            <Smartphone className="w-4 h-4" />
-            Mirror 60fps + Calibrate
-          </button>
-        </div>
-
-        <div className="flex-1 flex items-center justify-center p-4 overflow-hidden">
-          <div className="relative h-full max-h-[840px] aspect-[9/20] rounded-[28px] border-[3px] border-[#f5b731]/50 bg-black shadow-[0_0_60px_rgba(245,183,49,0.12)] overflow-hidden flex items-center justify-center">
-            <img
-              src="/api/vision/stream.mjpg"
-              alt="Live Clash Royale Phone Broadcast"
-              className="w-full h-full object-contain"
-            />
-            {latestExecuted && (
-              <div className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-black/85 border border-emerald-400/50 text-[11px] font-mono text-emerald-300 whitespace-nowrap shadow-lg">
-                ⚡ {latestExecuted.card_name} → {latestExecuted.zone} ({latestExecuted.latency?.total_ms || 0}ms)
-              </div>
-            )}
-          </div>
-        </div>
-      </main>
-
-      {/* RIGHT SIDE: Collapsible Pill OR Context-Aware JARVIS LEXI Sidebar */}
-      {!sidebarOpen ? (
-        <button
-          onClick={() => setSidebarOpen(true)}
-          className="fixed right-4 top-1/2 -translate-y-1/2 z-40 rounded-2xl border border-[#f5b731]/60 bg-[#111726]/95 px-3 py-4 flex flex-col items-center gap-2 shadow-[0_0_30px_rgba(245,183,49,0.25)] hover:scale-105 transition"
-          title='Expand LEXI Sidebar (or say "Lexi")'
-        >
-          <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-[#f5b731] to-[#d97706] text-[#090c14] flex items-center justify-center">
-            <Zap className={`w-5 h-5 ${voiceStatus.armed ? 'animate-pulse' : ''}`} />
-          </div>
-          <span className="text-[11px] font-black tracking-widest text-[#f5b731]">LEXI</span>
-          <span className="text-[10px] font-mono uppercase text-slate-300">{ctx}</span>
-          <ChevronLeft className="w-4 h-4 text-slate-400" />
+  return <div className="app-shell">
+    <header className="topbar">
+      <a className="brand" href="#top" aria-label="LEXI home">
+        <span className="brand-mark"><Zap size={18} fill="currentColor" /></span>
+        <span>LEXI<small>CLASH COPILOT</small></span>
+      </a>
+      <div className="top-status">
+        <span><StatusDot active={wsConnected} /> {wsConnected ? 'ONLINE' : 'OFFLINE'}</span>
+        <span><StatusDot active={metrics.source === 'scrcpy_window'} /> {metrics.source === 'scrcpy_window' ? `SCRCPY · ${metrics.capture_fps || 0} FPS` : 'ADB LINKED'}</span>
+        <span className="mode-pill">{ctx.toUpperCase()}</span>
+      </div>
+      <div className="top-actions">
+        <button className="icon-btn" title="Toggle sound" onClick={() => setChimes((v) => !v)}>{chimes ? <Volume2 size={16} /> : <VolumeX size={16} />}</button>
+        <button className="top-connect" disabled={connectBusy} onClick={connectPhone}>
+          {connectBusy ? <Loader2 size={14} className="spin" /> : <Smartphone size={14} />}
+          {connectBusy ? 'Linking…' : 'scrcpy'}
         </button>
-      ) : (
-        <aside className="w-[420px] h-full border-l border-[#242d46] bg-gradient-to-b from-[#131a2c] via-[#0d121f] to-[#090c15] flex flex-col shrink-0 shadow-2xl">
-          <header className="px-4 py-3 border-b border-[#252f49] bg-[#161e33] flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <div className="h-8 w-8 rounded-lg bg-gradient-to-br from-[#f5b731] to-[#d97706] text-[#090c14] flex items-center justify-center">
-                <Crown className="w-4 h-4" />
-              </div>
+      </div>
+    </header>
+
+    <main className="companion-shell" id="top">
+      <TelemetryHud
+        audioLevel={transcript.audio_level}
+        speechActive={transcript.speech_active}
+        voiceArmed={isVoiceArmed}
+        fpsHistory={fpsHistory}
+        latencyHistory={latencyHistory}
+        metrics={metrics}
+        latestEvent={latestExecuted}
+        screenContext={ctx}
+        adbConnected={Boolean(gameState?.adb_connected)}
+      />
+      <aside className="control-column companion-panel">
+        <div className="panel-title">
+          <div><p className="eyebrow">HANDS-FREE VOICE &amp; ADB</p><h2>LEXI <span>operator</span></h2></div>
+          <span className={`awake-pill ${isVoiceArmed ? 'armed' : ''}`}><StatusDot active={isVoiceArmed} /> {isVoiceArmed ? 'LISTENING' : 'STANDBY'}</span>
+        </div>
+
+        <div className="tabs" role="tablist">
+          {[['live', 'Control'], ['account', 'Account'], ['review', 'Review']].map(([id, title]) => (
+            <button key={id} className={tab === id ? 'selected' : ''} onClick={() => setTab(id)}>{title}</button>
+          ))}
+        </div>
+
+        {tab === 'live' && <div className="control-content">
+          <div className="voice-card">
+            <div className="voice-heading">
+              <span className={`voice-icon ${isVoiceArmed ? 'on' : ''}`}><AudioLines size={19} /></span>
               <div>
-                <div className="flex items-center gap-1.5">
-                  <span className="font-black tracking-wider text-sm text-white">LEXI JARVIS</span>
-                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#f5b731]/20 text-[#f5b731] border border-[#f5b731]/40 uppercase">
-                    {ctx}
-                  </span>
-                </div>
-                <div className="text-[10px] font-mono text-slate-400">
-                  {wsConnected ? '● WS LIVE' : '○ OFFLINE'} · {voiceStatus.engine || 'vosk_en_in'}
-                </div>
+                <strong>Hands-Free Voice</strong>
+                <small>{voiceMode === 'gemini_voice' ? 'Pre-Roll VAD + Noise Filter (180–3600 Hz)' : voiceMode === 'faster_whisper' ? 'Faster-Whisper Local' : 'Vosk Local'}</small>
               </div>
+              <button className={`toggle ${isVoiceArmed ? 'on' : ''}`} onClick={toggleVoice} aria-label={isVoiceArmed ? 'Turn voice off' : 'Turn voice on'}><i /></button>
             </div>
 
-            <div className="flex items-center gap-1.5">
-              <button
-                onClick={() => setChimesEnabled((c) => !c)}
-                className="rounded-lg border border-[#2a344e] bg-[#0d121f] p-1.5 text-slate-300"
-              >
-                {chimesEnabled ? <Volume2 className="w-4 h-4 text-emerald-400" /> : <VolumeX className="w-4 h-4 text-slate-500" />}
-              </button>
-              <button
-                onClick={() => setSidebarOpen(false)}
-                className="rounded-lg border border-[#2a344e] bg-[#0d121f] p-1.5 text-slate-300 hover:text-white"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
+            <div className="mic-row">
+              <Sparkles size={13} />
+              <select value={voiceMode} onChange={(e) => changeVoiceMode(e.target.value)} aria-label="Speech Engine">
+                <option value="gemini_voice">Gemini Hands-Free Voice (Pre-Roll VAD · Best)</option>
+                <option value="faster_whisper">Faster-Whisper (Offline Local Mic)</option>
+                <option value="vosk_en_in">Vosk (Ultra-Light Offline)</option>
+              </select>
+              <ChevronDown size={13} />
             </div>
-          </header>
 
-          <nav className="grid grid-cols-3 border-b border-[#222a40] bg-[#0e1423] text-[11px] font-bold">
-            {[
-              { id: 'trainer', label: 'JARVIS HUD' },
-              { id: 'deck', label: 'ACCOUNT & CV' },
-              { id: 'coach', label: 'AI COACH' },
-            ].map((t) => (
-              <button
-                key={t.id}
-                onClick={() => setTab(t.id)}
-                className={`py-2.5 tracking-wider border-b-2 transition ${
-                  tab === t.id
-                    ? 'border-[#f5b731] text-[#f5b731] bg-[#f5b731]/5'
-                    : 'border-transparent text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </nav>
-
-          <div className="flex-1 p-3.5 space-y-3 overflow-y-auto">
-            {tab === 'trainer' && (
-              <>
-                {/* Vosk Streaming Voice Console + Mic Selector */}
-                <div className="rounded-xl border border-[#252f48] bg-[#111728] p-3 space-y-2.5">
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={toggleLiveVoice}
-                      className={`flex-1 inline-flex items-center justify-center gap-2 rounded-lg py-2 px-3 text-xs font-extrabold tracking-wide border transition ${
-                        voiceStatus.armed
-                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 shadow-[0_0_16px_rgba(16,185,129,0.25)]'
-                          : 'bg-rose-500/15 border-rose-500/40 text-rose-200 hover:bg-rose-500/25'
-                      }`}
-                    >
-                      {voiceStatus.armed ? <Mic className="w-4 h-4 animate-pulse" /> : <MicOff className="w-4 h-4" />}
-                      {voiceStatus.armed ? 'VOSK VOICE ARMED' : 'ARM VOICE'}
-                    </button>
-                  </div>
-
-                  {/* Mic Hardware Picker */}
-                  <select
-                    value={selectedMic}
-                    onChange={(e) => changeMic(e.target.value)}
-                    className="w-full rounded-lg border border-[#252f48] bg-[#080b13] px-2.5 py-1.5 text-[11px] text-slate-300"
-                  >
-                    {micDevices.map((d) => (
-                      <option key={d.index} value={d.index}>
-                        Mic [{d.index}]: {d.name}
-                      </option>
-                    ))}
-                  </select>
-
-                  {/* Audio level meter */}
-                  <div className="h-1.5 w-full rounded-full bg-[#080b13] overflow-hidden">
-                    <div
-                      className={`h-full transition-all duration-75 ${
-                        transcript.speech_active ? 'bg-emerald-400' : 'bg-sky-500/60'
-                      }`}
-                      style={{ width: `${Math.min(100, Math.round((transcript.audio_level || 0) * 100))}%` }}
-                    />
-                  </div>
-
-                  <div className="min-h-[48px] rounded-lg border border-[#202940] bg-[#080b13] p-2.5 font-mono text-xs leading-relaxed">
-                    {transcript.raw_text ? (
-                      <>
-                        <span className="text-emerald-400 underline decoration-emerald-500/40 underline-offset-4">
-                          {consumedSlice}
-                        </span>
-                        <span className="text-[#f5b731]">{pendingSlice}</span>
-                      </>
-                    ) : (
-                      <span className="text-slate-500 text-[11px]">
-                        {ctx === 'battle'
-                          ? 'Battle active! Say "deploy valkyrie middle and then defend right"'
-                          : 'On Home/Decks: Say "open decks", "start battle", or "scan phone"'}
-                      </span>
-                    )}
-                  </div>
-
-                  {voiceStatus.error && (
-                    <div className="text-[11px] text-rose-400">{voiceStatus.error}</div>
-                  )}
-
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault()
-                      if (manualText.trim()) runTextCommand(manualText.trim())
-                    }}
-                    className="flex gap-1.5"
-                  >
-                    <input
-                      value={manualText}
-                      onChange={(e) => setManualText(e.target.value)}
-                      className="flex-1 rounded-lg border border-[#252f48] bg-[#080b13] px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-[#f5b731]"
-                    />
-                    <button
-                      type="submit"
-                      className="inline-flex items-center gap-1 rounded-lg bg-[#f5b731] hover:bg-[#fbbf24] text-[#090c14] font-bold px-3 py-1.5 text-xs"
-                    >
-                      <Play className="w-3 h-3" /> Fire
-                    </button>
-                  </form>
-                </div>
-
-                {/* Trainer Mod Switches */}
-                <div className="grid grid-cols-2 gap-2">
-                  <TrainerSwitch
-                    label="Wake Word"
-                    sub={voiceStatus.require_wake_word ? 'Say "Lexi"' : 'Always-On'}
-                    active={voiceStatus.require_wake_word}
-                    onToggle={toggleWakeMode}
-                  />
-                  <TrainerSwitch
-                    label="Phone Control"
-                    sub={gameState?.mode === 'scrcpy_adb' ? 'Live ADB/scrcpy' : 'Sim Mode'}
-                    active={gameState?.mode === 'scrcpy_adb'}
-                    accent="emerald"
-                    onToggle={() =>
-                      fetch('/api/mode', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                          mode: gameState?.mode === 'scrcpy_adb' ? 'simulation' : 'scrcpy_adb',
-                        }),
-                      })
-                    }
-                  />
-                </div>
-
-                {/* CONTEXT-AWARE SECTION: Battle HUD ONLY when in 'battle' or 'simulation'! */}
-                {ctx === 'battle' ? (
-                  <div className="rounded-xl border border-emerald-500/30 bg-[#111728] p-3 space-y-2.5">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold text-fuchsia-300 flex items-center gap-1.5 tabular-nums">
-                        <Flame className="w-4 h-4 text-fuchsia-400" />
-                        ELIXIR {elixir.toFixed(1)} / 10.0
-                      </span>
-                      <span className="text-[11px] font-mono text-emerald-300 flex items-center gap-1">
-                        <Swords className="w-3.5 h-3.5" /> BATTLE LIVE
-                      </span>
-                    </div>
-
-                    <div className="h-2.5 w-full rounded-full bg-[#080b13] border border-[#252f48] overflow-hidden">
-                      <div
-                        className="h-full bg-gradient-to-r from-fuchsia-600 via-pink-500 to-fuchsia-400 transition-all duration-75"
-                        style={{ width: `${Math.min(100, elixir * 10)}%` }}
-                      />
-                    </div>
-
-                    {queue.length > 0 && (
-                      <div className="rounded-lg border border-[#f5b731]/50 bg-[#f5b731]/10 px-2.5 py-1.5 text-[11px] text-[#f5b731] font-semibold">
-                        PRE-QUEUED: {queue.map((q) => `${q.card} @ ${q.zone}`).join(' → ')}
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-4 gap-2 pt-1">
-                      {(gameState?.hand || []).map((slot) => (
-                        <div
-                          key={slot.slot}
-                          className={`rounded-lg border p-1.5 text-center transition ${
-                            slot.affordable
-                              ? 'border-emerald-400/60 bg-[#0b101b] shadow-[0_0_10px_rgba(16,185,129,0.15)]'
-                              : 'border-[#20283d] bg-[#090c14] opacity-45 grayscale'
-                          }`}
-                        >
-                          <div className="relative mx-auto w-12 h-14 overflow-hidden rounded">
-                            <img
-                              src={`/static/cards/${encodeURIComponent(slot.card_name)}.png`}
-                              alt={slot.card_name}
-                              onError={(e) => {
-                                e.currentTarget.style.display = 'none'
-                              }}
-                              className="w-full h-full object-contain"
-                            />
-                            <span className="absolute top-0 left-0 bg-fuchsia-600 text-white text-[10px] font-black px-1 rounded">
-                              {slot.elixir_cost}
-                            </span>
-                          </div>
-                          <div className="text-[10px] font-bold text-slate-200 truncate mt-1">{slot.card_name}</div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="rounded-xl border border-[#f5b731]/30 bg-[#111728] p-3 space-y-2">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold text-[#f5b731] flex items-center gap-1.5">
-                        <Shield className="w-4 h-4" />
-                        {ctx === 'decks' ? 'DECKS SCREEN DETECTED' : 'HOME LOBBY DETECTED'}
-                      </span>
-                      <span className="text-[10px] font-mono text-slate-400">STANDBY</span>
-                    </div>
-                    <p className="text-[11px] text-slate-400">
-                      Elixir &amp; 4-Card Hand automatically unlock the moment a live match begins. Use voice to navigate menus or launch a match!
-                    </p>
-                  </div>
-                )}
-
-                {/* Hands-Free Menu Pad */}
-                <div className="rounded-xl border border-[#252f48] bg-[#111728] p-3 space-y-2">
-                  <div className="text-[10px] font-bold uppercase tracking-widest text-[#f5b731] flex items-center gap-1.5">
-                    <Gamepad2 className="w-3.5 h-3.5" />
-                    Hands-Free Phone Overrides
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {[
-                      { label: 'Start Battle', cmd: 'start battle' },
-                      { label: 'Open Decks', cmd: 'open decks' },
-                      { label: 'Home Tab', cmd: 'go home' },
-                      { label: 'Tap OK', cmd: 'tap ok' },
-                      { label: 'Go Back', cmd: 'go back' },
-                      { label: 'Good Game', cmd: 'good game' },
-                      { label: 'Counter Air', cmd: 'counter air' },
-                      { label: 'Use Ability', cmd: 'use ability' },
-                      { label: 'Cancel Queue', cmd: 'cancel' },
-                    ].map((b) => (
-                      <button
-                        key={b.label}
-                        onClick={() => runNav(b.cmd)}
-                        className="rounded-lg border border-[#26314c] bg-[#0b0f19] hover:border-[#f5b731]/60 hover:text-[#f5b731] py-1.5 px-2 text-[11px] font-semibold text-slate-200 transition"
-                      >
-                        {b.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </>
-            )}
-
-            {tab === 'deck' && (
-              <div className="space-y-3">
-                <div className="rounded-xl border border-[#252f48] bg-[#111728] p-3 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-[#f5b731]">ACCOUNT & DECK SCANNER</span>
-                    <button
-                      onClick={scanAccount}
-                      disabled={scanning}
-                      className="rounded-lg bg-[#f5b731] text-[#090c14] font-bold px-2.5 py-1 text-[11px]"
-                    >
-                      {scanning ? 'Scanning...' : 'Scan Phone'}
-                    </button>
-                  </div>
-                  {lexiProfile ? (
-                    <div className="space-y-2 text-xs">
-                      <div className="flex justify-between">
-                        <span className="font-bold text-white">{lexiProfile.player_name}</span>
-                        <span className="font-mono text-slate-400">
-                          Gold {lexiProfile.gold ?? '—'} · Gems {lexiProfile.gems ?? '—'}
-                        </span>
-                      </div>
-                      {lexiProfile.detected_deck?.length > 0 && (
-                        <div className="grid grid-cols-4 gap-1.5">
-                          {lexiProfile.detected_deck.map((c) => (
-                            <div key={c.slot} className="rounded-lg border border-[#252f48] bg-[#080b13] p-1 text-center">
-                              <img
-                                src={`/static/cards/${encodeURIComponent(c.name)}.png`}
-                                alt={c.name}
-                                className="w-11 h-12 mx-auto object-contain"
-                              />
-                              <div className="text-[10px] font-semibold truncate">{c.name}</div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <p className="text-xs text-slate-400">Open Clash Royale on your phone and click Scan Phone.</p>
-                  )}
-                </div>
-
-                {calPreview?.ok && (
-                  <div className="rounded-xl border border-emerald-500/30 bg-[#111728] p-3 space-y-2">
-                    <div className="text-xs font-bold text-emerald-300">CALIBRATION OVERLAY</div>
-                    <img
-                      src={`data:image/png;base64,${calPreview.image_b64}`}
-                      alt="Calibration overlay"
-                      className="w-full rounded-lg border border-white/10"
-                    />
-                  </div>
-                )}
+            {voiceMode !== 'gemini_voice' && (
+              <div className="mic-row">
+                <Headphones size={14} />
+                <select value={selectedMic} onChange={(e) => changeMic(e.target.value)} aria-label="Microphone">
+                  {micDevices.length ? micDevices.map((d) => <option key={d.index} value={d.index}>{d.name}</option>) : <option value="">No microphone listed</option>}
+                </select>
+                <ChevronDown size={13} />
               </div>
             )}
 
-            {tab === 'coach' && (
-              <div className="space-y-3">
-                <div className="rounded-xl border border-[#252f48] bg-[#111728] p-3 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
-                      <Bot className="w-4 h-4" />
-                      LEXI AI COACH (llama3.1:8b)
-                    </span>
-                    <button
-                      onClick={fetchCoach}
-                      disabled={coachLoading}
-                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/20 border border-emerald-500/40 px-2.5 py-1 text-[11px] font-bold text-emerald-200"
-                    >
-                      <Sparkles className="w-3 h-3" />
-                      {coachLoading ? 'Thinking...' : 'Analyze Match'}
-                    </button>
-                  </div>
-                  {coachReport ? (
-                    <div className="text-xs text-slate-200 whitespace-pre-line bg-[#080b13] p-2.5 rounded-lg border border-[#222a40]">
-                      {coachReport.summary}
-                    </div>
-                  ) : (
-                    <p className="text-xs text-slate-400">
-                      Click Analyze Match after playing to get tactical feedback from Ollama `llama3.1:8b`.
-                    </p>
-                  )}
-                </div>
+            <div className="audio-meter"><i className={transcript.speech_active ? 'speaking' : ''} style={{ width: `${Math.min(100, Math.round((transcript.audio_level || 0) * 100))}%` }} /></div>
+            <div className="transcript">
+              <span>{transcriptDone}</span>
+              <em>{transcriptPending || (isVoiceArmed ? 'Speak naturally: "open decks", "go to shop", "start battle", "defend left"…' : 'Toggle Hands-Free Voice ON above to speak naturally.')}</em>
+            </div>
+            {aiReply && <div className="ai-reply"><b>LEXI:</b> {aiReply}</div>}
+            <button className="text-button" onClick={toggleWake}>
+              <span className={`mini-switch ${voice.require_wake_word ? 'on' : ''}`} />
+              Wake word {voice.require_wake_word ? 'on (say "Lexi")' : 'off (instant commands)'}
+            </button>
+            {activeVoiceError && <p className="inline-error">{activeVoiceError}</p>}
+          </div>
 
-                <div className="rounded-xl border border-[#252f48] bg-[#111728] p-3 space-y-1.5 max-h-96 overflow-y-auto">
-                  <div className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
-                    Live Execution Feed ({events.length})
-                  </div>
-                  {events.map((ev) => (
-                    <div
-                      key={ev.event_id}
-                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] ${STATUS_STYLE[ev.status] || STATUS_STYLE.ignored}`}
-                    >
-                      <div className="flex justify-between font-bold">
-                        <span>[{ev.status.toUpperCase()}] {ev.card_name} → {ev.zone}</span>
-                        <span className="font-mono tabular-nums">{ev.latency?.total_ms || 0}ms</span>
-                      </div>
-                      <div className="opacity-80">{ev.reason}</div>
-                    </div>
+          {actionFlash.msg && (
+            <div className={`action-toast toast-${actionFlash.status}`}>
+              {actionFlash.status === 'sending' ? <Loader2 size={13} className="spin" /> : actionFlash.status === 'ok' ? <Check size={13} /> : <CircleHelp size={13} />}
+              <span>{actionFlash.msg}</span>
+            </div>
+          )}
+
+          {showBattleHud && (
+            <div className="compact-battle">
+              <div className="strip-label">
+                <span><Sparkles size={13} /> ELIXIR <b>{Number(gameState?.elixir || 0).toFixed(1)}</b>/10</span>
+                <div className="lane-pills">
+                  {['left', 'middle', 'right'].map((lane) => (
+                    <button key={lane} type="button" className={deployLane === lane ? 'active' : ''} onClick={() => setDeployLane(lane)}>{lane}</button>
                   ))}
                 </div>
               </div>
-            )}
+              <div className="elixir-track"><i style={{ width: `${Math.min(100, (gameState?.elixir || 0) * 10)}%` }} /></div>
+              <div className="hand-cards">
+                {(gameState?.hand || []).slice(0, 4).map((slot) => (
+                  <button
+                    key={slot.slot}
+                    type="button"
+                    className={`hand-card ${slot.affordable ? 'affordable' : ''} ${actionFlash.key === `card:${slot.card_name}` ? `flash-${actionFlash.status}` : ''}`}
+                    onClick={() => sendCommand(`deploy ${slot.card_name} ${deployLane}`, `card:${slot.card_name}`)}
+                  >
+                    <img src={`/static/cards/${encodeURIComponent(slot.card_name)}.png`} alt="" onError={(e) => { e.currentTarget.style.visibility = 'hidden' }} />
+                    <span className="card-cost">{slot.elixir_cost}</span>
+                    <span className="card-name">{slot.card_name}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <form className="command-form" onSubmit={(e) => { e.preventDefault(); sendCommand(manualText, 'typed'); setManualText('') }}>
+            <label htmlFor="command">INSTANT COMMAND (&lt;15 MS LOCAL)</label>
+            <div>
+              <input id="command" value={manualText} onChange={(e) => setManualText(e.target.value)} placeholder="e.g. go to shop, open decks, click cancel, defend left" />
+              <button type="submit" aria-label="Send command"><Send size={16} /></button>
+            </div>
+          </form>
+
+          <section className="quick-section">
+            <div className="section-heading">
+              <span>{showAllActions ? 'ALL CONTROLS' : (!isLive || ctx === 'battle') ? 'BATTLE TACTICS' : ctx === 'decks' ? 'DECKS CONTROLS' : 'HOME CONTROLS'}</span>
+              <button type="button" className="link-toggle" onClick={() => setShowAllActions((v) => !v)}>{showAllActions ? 'Smart view' : 'Show all'}</button>
+            </div>
+            <div className="quick-grid">
+              {activeCommands.map(([label, command, primary]) => {
+                const state = actionFlash.key === command ? actionFlash.status : ''
+                return (
+                  <button
+                    key={command}
+                    type="button"
+                    className={`${primary ? 'quick-primary' : ''} ${state ? `flash-${state}` : ''}`}
+                    onClick={() => sendCommand(command, command)}
+                  >
+                    <span>{label}</span>
+                    {state === 'sending' ? <Loader2 size={12} className="spin" /> : state === 'ok' ? <Check size={12} /> : <ArrowUpRight size={12} />}
+                  </button>
+                )
+              })}
+              {ctx === 'decks' && !showAllActions && (
+                <button type="button" className={actionFlash.key === 'scan' ? `flash-${actionFlash.status}` : ''} disabled={scanBusy} onClick={scanAccount}>
+                  <span>{scanBusy ? 'Scanning…' : 'Scan Deck'}</span>
+                  <ScanLine size={12} />
+                </button>
+              )}
+            </div>
+          </section>
+
+          <div className="settings-row">
+            <div><span className="setting-name"><Gamepad2 size={14} /> Direct ADB Phone Control</span><small>{isLive ? `Live · ${gameState?.adb_device || 'connected'}` : 'Simulation mode'}</small></div>
+            <button className={`toggle ${isLive ? 'on' : ''}`} onClick={toggleMode} aria-label="Toggle phone control"><i /></button>
           </div>
-        </aside>
-      )}
-    </div>
-  )
+
+          {notice && <div className="notice"><CircleHelp size={15} /><span>{notice}</span></div>}
+
+          <section className="feed-section">
+            <div className="section-heading"><span>RECENT ACTIONS</span><span>{events.length} EVENTS</span></div>
+            {events.length ? events.slice(0, 6).map((ev) => (
+              <article key={ev.event_id} className={`event-row event-${ev.status}`}>
+                <span className="event-status"><StatusDot active={ev.status === 'executed'} /></span>
+                <div><strong>{ev.card_name} <i>→</i> {ev.zone}</strong><small>{ev.reason || ev.status}</small></div>
+                <b>{ev.latency?.total_ms ?? 0}<small>ms</small></b>
+              </article>
+            )) : <p className="empty-feed">Commands and phone taps appear here in real time.</p>}
+          </section>
+        </div>}
+
+        {tab === 'account' && <div className="control-content tab-content">
+          <section className="tool-card">
+            <div className="tool-card-head">
+              <div><p className="eyebrow">PLAYER PROFILE</p><h3>Account scan</h3></div>
+              <button className="button button-primary" disabled={scanBusy} onClick={scanAccount}><ScanLine size={14} /> {scanBusy ? 'Scanning…' : 'Scan phone'}</button>
+            </div>
+            {profile ? <>
+              <div className="profile-summary"><strong>{profile.player_name || 'Player'}</strong><span>{profile.trophies ? `${profile.trophies.toLocaleString()} trophies` : 'Clash Royale account'}</span></div>
+              <div className="resource-row"><span>Gold <b>{profile.gold ?? '—'}</b></span><span>Gems <b>{profile.gems ?? '—'}</b></span></div>
+              {profile.detected_deck?.length > 0 && <div className="deck-grid">{profile.detected_deck.map((card) => <div key={card.slot}><img src={`/static/cards/${encodeURIComponent(card.name)}.png`} alt="" /><span>{card.name}</span></div>)}</div>}
+            </> : <p className="muted-copy">Open Home or Decks in scrcpy and click Scan phone to extract your deck locally.</p>}
+          </section>
+          <section className="tool-card">
+            <div className="tool-card-head">
+              <div><p className="eyebrow">CONTROL SURFACE</p><h3>Calibration</h3></div>
+              <button className="button button-secondary" onClick={connectPhone}><RefreshCw size={13} /> Calibrate</button>
+            </div>
+            {calPreview?.image_b64 ? <img className="cal-preview" src={`data:image/png;base64,${calPreview.image_b64}`} alt="Phone control calibration overlay" /> : <p className="muted-copy">Keep scrcpy visible on the left; LEXI reads it at 60–120 FPS via DXGI.</p>}
+          </section>
+        </div>}
+
+        {tab === 'review' && <div className="control-content tab-content">
+          <section className="tool-card">
+            <div className="tool-card-head">
+              <div><p className="eyebrow">LOCAL POST-MATCH REVIEW</p><h3>Match coach</h3></div>
+              <button className="button button-primary" disabled={coachBusy} onClick={getCoach}><Bot size={15} /> {coachBusy ? 'Reviewing…' : 'Review match'}</button>
+            </div>
+            <p className="muted-copy">Uses your local Ollama model and recent action history.</p>
+            {coach?.summary && <div className="coach-report">{coach.summary}</div>}
+          </section>
+          <section className="tool-card">
+            <div className="section-heading"><span>SESSION ACTIVITY</span><span>{events.length} TOTAL</span></div>
+            {events.length ? events.map((ev) => (
+              <article key={ev.event_id} className={`event-row event-${ev.status}`}>
+                <span className="event-status"><StatusDot active={ev.status === 'executed'} /></span>
+                <div><strong>{ev.card_name} <i>→</i> {ev.zone}</strong><small>{ev.reason || ev.status}</small></div>
+                <b>{ev.latency?.total_ms ?? 0}<small>ms</small></b>
+              </article>
+            )) : <p className="empty-feed">No match actions yet.</p>}
+          </section>
+        </div>}
+
+        <footer className="console-footer">
+          <span><Shield size={13} /> Native scrcpy + LEXI Copilot</span>
+          <span>{isLive ? (gameState?.adb_connected ? 'ADB AUTHORIZED' : 'DEVICE NOT READY') : 'SIMULATION'}</span>
+        </footer>
+      </aside>
+    </main>
+  </div>
 }

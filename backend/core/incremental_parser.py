@@ -21,33 +21,105 @@ from backend.core.models import ParsedClause
 CONNECTOR_RE = re.compile(r"\b(and then|then|and|also|next)\b|,")
 CONTROL_STOP_WORDS = {"stop", "cancel", "abort", "clear queue", "cancel queue"}
 ABILITY_TRIGGERS = {"use ability", "activate ability", "champion ability", "ability"}
-WAKE_TRIGGERS = {"hey lexi", "wake up lexi", "lexi"}
+WAKE_TRIGGERS = {"hey lexi", "wake up lexi", "lexi", "alexis", "hey alexis", "legacy", "lex", "alex", "let's see"}
 SLEEP_TRIGGERS = {"sleep lexi", "go to sleep", "minimize lexi", "hide lexi", "sleep", "minimize"}
 
 NAV_TRIGGERS: dict[str, str] = {
+    # Dialog / Popups (checked before generic cancel so "click cancel" taps the red button!)
+    "click cancel": "nav_dialog_cancel",
+    "tap cancel": "nav_dialog_cancel",
+    "press cancel": "nav_dialog_cancel",
+    "hit cancel": "nav_dialog_cancel",
+    "cancel button": "nav_dialog_cancel",
+    "dont exit": "nav_dialog_cancel",
+    "dismiss": "nav_dialog_cancel",
+    "click ok": "nav_ok",
+    "tap ok": "nav_ok",
+    "press ok": "nav_ok",
+    "hit ok": "nav_ok",
+    "confirm": "nav_ok",
+    "play again": "nav_play_again",
+    "continue": "nav_play_again",
+    "go back": "nav_back",
+    "close popup": "nav_back",
+    "close menu": "nav_back",
+    # Battle & Mode Selector
     "start battle": "nav_battle",
+    "start a battle": "nav_battle",
+    "start match": "nav_battle",
+    "start game": "nav_battle",
+    "battle now": "nav_battle",
+    "play battle": "nav_battle",
     "play match": "nav_battle",
     "find match": "nav_battle",
+    "change mode": "nav_mode_select",
+    "switch mode": "nav_mode_select",
+    "game mode": "nav_mode_select",
+    "trophy road": "nav_mode_select",
+    "merge tactics": "nav_mode_select",
+    "open pass": "nav_pass_royale",
+    "pass royale": "nav_pass_royale",
+    "open settings": "nav_top_menu",
+    "open menu": "nav_top_menu",
+    # Bottom 5 Tabs (all natural phrasings)
     "open shop": "nav_tab_shop",
+    "go to shop": "nav_tab_shop",
+    "go shop": "nav_tab_shop",
+    "show shop": "nav_tab_shop",
+    "shop tab": "nav_tab_shop",
+    "open store": "nav_tab_shop",
+    "shop": "nav_tab_shop",
     "open decks": "nav_tab_decks",
+    "open deck": "nav_tab_decks",
+    "go to decks": "nav_tab_decks",
+    "go to deck": "nav_tab_decks",
+    "show decks": "nav_tab_decks",
+    "my decks": "nav_tab_decks",
+    "my deck": "nav_tab_decks",
+    "decks tab": "nav_tab_decks",
     "open cards": "nav_tab_decks",
+    "collection": "nav_tab_decks",
+    "decks": "nav_tab_decks",
     "go home": "nav_tab_home",
+    "go to home": "nav_tab_home",
+    "back to home": "nav_tab_home",
+    "return home": "nav_tab_home",
+    "home screen": "nav_tab_home",
+    "home tab": "nav_tab_home",
+    "main menu": "nav_tab_home",
     "battle tab": "nav_tab_home",
+    "home": "nav_tab_home",
     "open clan": "nav_tab_clan",
+    "go to clan": "nav_tab_clan",
+    "show clan": "nav_tab_clan",
+    "open social": "nav_tab_clan",
+    "go to social": "nav_tab_clan",
+    "show social": "nav_tab_clan",
+    "social tab": "nav_tab_clan",
+    "friends": "nav_tab_clan",
+    "leaderboard": "nav_tab_clan",
+    "social": "nav_tab_clan",
+    "clan": "nav_tab_clan",
     "open events": "nav_tab_events",
-    "play again": "nav_ok",
-    "tap ok": "nav_ok",
-    "confirm": "nav_ok",
-    "go back": "nav_back",
-    "back": "nav_back",
+    "go to events": "nav_tab_events",
+    "show events": "nav_tab_events",
+    "events tab": "nav_tab_events",
+    "tournaments": "nav_tab_events",
+    "events": "nav_tab_events",
+    # Emotes & Deck slots
     "good game": "nav_emote_gg",
     "well played": "nav_emote_wp",
     "emote": "nav_emote_gg",
     "deck 1": "nav_deck_1",
+    "first deck": "nav_deck_1",
     "deck 2": "nav_deck_2",
+    "second deck": "nav_deck_2",
     "deck 3": "nav_deck_3",
+    "third deck": "nav_deck_3",
     "deck 4": "nav_deck_4",
+    "fourth deck": "nav_deck_4",
     "deck 5": "nav_deck_5",
+    "fifth deck": "nav_deck_5",
 }
 
 TACTICAL_TRIGGERS: dict[str, str] = {
@@ -145,7 +217,12 @@ class IncrementalCommandParser:
         self._last_fired[key] = now
         return False
 
-    def feed_partial(self, raw_transcript: str, is_final: bool = False) -> list[ParsedClause]:
+    def feed_partial(
+        self,
+        raw_transcript: str,
+        is_final: bool = False,
+        bypass_wake: bool = False,
+    ) -> list[ParsedClause]:
         """
         Inspect only the unconsumed tail of the streaming transcript.
         Emits any complete clause IMMEDIATELY without waiting for is_final=True.
@@ -212,15 +289,15 @@ class IncrementalCommandParser:
             if matched_sleep:
                 continue
 
-            if self.require_wake_word and not self.awake:
-                # Ignore commands until "Lexi" wakes the assistant
+            if self.require_wake_word and not self.awake and not bypass_wake:
+                # Ignore voice commands until "Lexi" wakes the assistant
                 break
 
             # -0.5 Hands-Free Full Clash Royale UI Navigation & Emotes
             matched_nav = False
             for nav_phrase in sorted(NAV_TRIGGERS.keys(), key=len, reverse=True):
                 m_nav = re.search(rf"\b{re.escape(nav_phrase)}\b", tail)
-                if m_nav and m_nav.start() <= 14:
+                if m_nav and m_nav.start() <= 24:
                     nav_intent = NAV_TRIGGERS[nav_phrase]
                     self.consumed_len += lead_trim + m_nav.end()
                     if not self._is_duplicate(f"nav:{nav_intent}"):

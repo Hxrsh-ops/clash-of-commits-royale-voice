@@ -85,6 +85,7 @@ class ExecutionEvent(BaseModel):
 
 class CalibrationConfig(BaseModel):
     window_title: str = "scrcpy"
+    scrcpy_rect: tuple[int, int, int, int] | None = None
     phone_size: tuple[int, int] = (1260, 2800)
     arena_rect: tuple[int, int, int, int] = (20, 90, 420, 620)  # x, y, w, h
     elixir_bar_rect: tuple[int, int, int, int] = (115, 760, 310, 20)

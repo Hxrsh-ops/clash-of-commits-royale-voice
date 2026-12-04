@@ -18,6 +18,12 @@ export default defineConfig(({ mode }) => {
         '/ws': {
           target: wsTarget,
           ws: true,
+          configure: (proxy) => {
+            proxy.on('error', () => {})
+            proxy.on('proxyReqWs', (_proxyReq, _req, socket) => {
+              socket.on('error', () => {})
+            })
+          },
         },
       },
     },

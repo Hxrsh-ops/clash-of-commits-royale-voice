@@ -78,20 +78,22 @@ class VisionEngine:
         return self._threat
 
     def _read_elixir_hsv(self, frame_bgr: np.ndarray) -> float:
-        x, y, w, h = self.calibration.elixir_bar_rect
-        crop = frame_bgr[max(0, y) : y + h, max(0, x) : x + w]
+        fh, fw = frame_bgr.shape[:2]
+        y0, y1 = int(0.935 * fh), min(fh, int(0.965 * fh))
+        x0, x1 = int(0.24 * fw), min(fw, int(0.95 * fw))
+        crop = frame_bgr[max(0, y0) : y1, max(0, x0) : x1]
         if crop.size == 0:
             return self.elixir
         hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-        # Clash Royale elixir bar is vibrant magenta/purple (H: 135..170, S: 90..255, V: 90..255)
+        # Clash Royale elixir bar is vibrant magenta/purple (H: 130..175, S: 80..255, V: 80..255)
         mask = cv2.inRange(hsv, np.array([130, 80, 80]), np.array([175, 255, 255]))
         col_has_elixir = (mask.mean(axis=0) > 40).astype(np.float32)
         filled_ratio = float(col_has_elixir.mean())
         return round(min(10.0, max(0.0, filled_ratio * 10.0)), 2)
 
     def _scan_threat_radar(self, frame_bgr: np.ndarray) -> ThreatSignal:
-        ax, ay, aw, ah = self.calibration.arena_rect
-        arena = frame_bgr[max(0, ay) : ay + ah, max(0, ax) : ax + aw]
+        fh, fw = frame_bgr.shape[:2]
+        arena = frame_bgr[int(0.11 * fh) : int(0.73 * fh), int(0.05 * fw) : int(0.95 * fw)]
         if arena.size == 0:
             return ThreatSignal(lane="none", intensity=0.0)
         hsv = cv2.cvtColor(arena, cv2.COLOR_BGR2HSV)
@@ -109,9 +111,13 @@ class VisionEngine:
         return ThreatSignal(lane="right", intensity=min(1.0, right_score * 30), tile_x=14.2, tile_y=14.0)
 
     def _match_hand_templates(self, frame_bgr: np.ndarray) -> list[HandSlot]:
+        fh, fw = frame_bgr.shape[:2]
         slots: list[HandSlot] = []
-        for idx, (x, y, w, h) in enumerate(self.calibration.hand_slot_rects):
-            crop = frame_bgr[max(0, y) : y + h, max(0, x) : x + w]
+        slot_y0, slot_y1 = int(0.77 * fh), min(fh, int(0.90 * fh))
+        slot_w = int(0.17 * fw)
+        for idx in range(4):
+            sx0 = int((0.22 + idx * 0.19) * fw)
+            crop = frame_bgr[slot_y0 : slot_y1, max(0, sx0) : min(fw, sx0 + slot_w)]
             card_name = self.hand_names[idx] if idx < len(self.hand_names) else "Unknown"
             conf = 0.0
             if crop.size > 0 and self._templates:

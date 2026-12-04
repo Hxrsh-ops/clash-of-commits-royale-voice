@@ -11,24 +11,25 @@ Coordinates:
 from __future__ import annotations
 
 import asyncio
-import subprocess
+import struct
 import time
-import urllib.request
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from backend.config import OLLAMA_BASE_URL, OLLAMA_MODEL
+from backend.core.cards import ZONES
 from backend.core.coach import generate_coach_report
+from backend.core.gemini_brain import LexiGeminiBrain
 from backend.core.incremental_parser import IncrementalCommandParser
 from backend.core.knowledge_base import knowledge
-from backend.core.models import CalibrationConfig
+from backend.core.models import CalibrationConfig, ExecutionEvent, LatencyBreakdown
 from backend.core.voice_stream import AlwaysOnVoiceEngine, list_input_devices
 from backend.modules.account_learner import (
     annotate_live_frame_b64,
@@ -51,6 +52,15 @@ class TextCommandRequest(BaseModel):
     text: str
     is_final: bool = True
     asr_ms: float = 0.0
+    bypass_wake: bool = True
+
+
+class VoiceEngineRequest(BaseModel):
+    engine: str  # "faster_whisper" | "vosk_en_in"
+
+
+class AiAskRequest(BaseModel):
+    prompt: str
 
 
 class StreamSimulateRequest(BaseModel):
@@ -112,10 +122,15 @@ async def broadcast(payload: dict[str, Any]) -> None:
         ws_clients.discard(ws)
 
 
-def process_transcript_text(text: str, is_final: bool = True, asr_ms: float = 0.0) -> list[dict[str, Any]]:
+def process_transcript_text(
+    text: str,
+    is_final: bool = True,
+    asr_ms: float = 0.0,
+    bypass_wake: bool = False,
+) -> list[dict[str, Any]]:
     live_transcript_state["raw_text"] = text
     live_transcript_state["is_final"] = is_final
-    clauses = parser.feed_partial(text, is_final=is_final)
+    clauses = parser.feed_partial(text, is_final=is_final, bypass_wake=bypass_wake)
     live_transcript_state["consumed_len"] = parser.consumed_len
 
     state, vision_ms = vision_engine.step_and_read(
@@ -155,6 +170,103 @@ def _voice_on_level(level: float, speech_active: bool) -> None:
 
 voice_engine = AlwaysOnVoiceEngine(on_partial=_voice_on_partial, on_audio_level=_voice_on_level)
 
+_NAV_TOOL_MAP = {
+    "start_battle": "nav_battle",
+    "open_decks": "nav_tab_decks",
+    "open_home": "nav_tab_home",
+    "open_shop": "nav_tab_shop",
+    "open_events": "nav_tab_events",
+    "open_social": "nav_tab_clan",
+    "tap_ok": "nav_ok",
+    "go_back": "nav_back",
+    "good_game": "nav_emote_gg",
+}
+
+
+def _execute_gemini_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Executes Gemini Live / Vision tool calls directly on the Android phone via ADB."""
+    import uuid
+
+    cfg = vision_engine.calibration
+    if name == "tap_screen":
+        nx = float(args.get("nx", 0.5))
+        ny = float(args.get("ny", 0.5))
+        reason = str(args.get("reason", f"Tapped ({nx:.2f}, {ny:.2f})"))
+        ms = adb_driver.tap_normalized_phone(nx, ny, cfg)
+        ok = adb_driver.last_input_error is None
+        ev = ExecutionEvent(
+            event_id=uuid.uuid4().hex[:8],
+            timestamp=time.time(),
+            status="executed" if ok else "ignored",
+            card_name="AI TAP",
+            elixir_cost=0,
+            zone=f"{nx:.2f},{ny:.2f}",
+            tile_x=round(nx * 18, 1),
+            tile_y=round(ny * 32, 1),
+            raw_clause=reason,
+            reason=adb_driver.last_input_error or reason,
+            latency=LatencyBreakdown(exec_ms=ms, total_ms=ms),
+        )
+        queue_manager.history.append(ev)
+        return {"ok": ok, "description": reason, "exec_ms": ms, "error": adb_driver.last_input_error}
+
+    if name == "deploy_card":
+        slot = max(1, min(4, int(args.get("slot", 1))))
+        zone = str(args.get("zone", "middle")).lower().strip()
+        reason = str(args.get("reason", f"Deployed slot {slot} to {zone}"))
+        tx, ty = ZONES.get(zone, (9.0, 20.0))
+        ms = adb_driver.deploy_card(slot - 1, tx, ty, cfg, mode=vision_engine.mode)
+        ok = adb_driver.last_input_error is None
+        ev = ExecutionEvent(
+            event_id=uuid.uuid4().hex[:8],
+            timestamp=time.time(),
+            status="executed" if ok else "ignored",
+            card_name=f"SLOT {slot}",
+            elixir_cost=0,
+            slot=slot - 1,
+            zone=zone,
+            tile_x=tx,
+            tile_y=ty,
+            raw_clause=reason,
+            reason=adb_driver.last_input_error or reason,
+            latency=LatencyBreakdown(exec_ms=ms, total_ms=ms),
+        )
+        queue_manager.history.append(ev)
+        return {"ok": ok, "description": reason, "exec_ms": ms, "error": adb_driver.last_input_error}
+
+    if name == "navigate_menu":
+        action = str(args.get("action", "")).lower().strip()
+        intent = _NAV_TOOL_MAP.get(action, action)
+        ms, desc = adb_driver.perform_nav_action(intent, cfg)
+        ok = adb_driver.last_input_error is None
+        ev = ExecutionEvent(
+            event_id=uuid.uuid4().hex[:8],
+            timestamp=time.time(),
+            status="executed" if ok else "ignored",
+            card_name="AI MENU",
+            elixir_cost=0,
+            zone=intent,
+            tile_x=9.0,
+            tile_y=16.0,
+            raw_clause=action,
+            reason=adb_driver.last_input_error or desc,
+            latency=LatencyBreakdown(exec_ms=ms, total_ms=ms),
+        )
+        queue_manager.history.append(ev)
+        return {"ok": ok, "description": desc, "exec_ms": ms, "error": adb_driver.last_input_error}
+
+    return {"ok": False, "error": f"Unknown tool: {name}"}
+
+
+gemini_brain = LexiGeminiBrain(
+    execute_tool=_execute_gemini_tool,
+    get_latest_frame=lambda: stream_grabber.latest_frame,
+    get_profile=load_learned_profile,
+)
+
+
+_user_forced_simulation = False
+
 
 async def _background_tick() -> None:
     adb_check_counter = 0
@@ -164,6 +276,13 @@ async def _background_tick() -> None:
         if adb_check_counter % 25 == 0:
             dev = adb_driver.check_device()
             stream_grabber.set_adb(adb_driver.adb_path, dev)
+            if dev and not _user_forced_simulation and vision_engine.mode != "scrcpy_adb":
+                vision_engine.mode = "scrcpy_adb"
+            if dev and vision_engine.calibration.phone_size == (1260, 2800):
+                phone_size = adb_driver.get_phone_size()
+                if phone_size:
+                    vision_engine.calibration.phone_size = phone_size
+                    stream_grabber.set_phone_size(phone_size)
 
         state, vision_ms = vision_engine.step_and_read(
             adb_connected=adb_driver.connected_device is not None,
@@ -212,28 +331,10 @@ async def _background_tick() -> None:
         )
 
 
-def _ensure_ollama_running() -> None:
-    try:
-        op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        op.open(f"{OLLAMA_BASE_URL}/api/tags", timeout=1.5).close()
-        return
-    except Exception:
-        pass
-    try:
-        subprocess.Popen(
-            ["ollama", "serve"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-    except Exception:
-        pass
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]
     global event_loop
     event_loop = asyncio.get_running_loop()
-    _ensure_ollama_running()
     dev = adb_driver.check_device()
     stream_grabber.set_adb(adb_driver.adb_path, dev)
     stream_grabber.start()
@@ -242,6 +343,7 @@ async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]
         psize = adb_driver.get_phone_size()
         if psize:
             vision_engine.calibration.phone_size = psize
+            stream_grabber.set_phone_size(psize)
     task = asyncio.create_task(_background_tick())
     try:
         yield
@@ -276,7 +378,16 @@ def health() -> dict[str, Any]:
         "ollama_url": OLLAMA_BASE_URL,
         "model": OLLAMA_MODEL,
         "voice_armed": voice_engine.armed,
+        "gemini_configured": gemini_brain.configured,
+        "gemini_live": gemini_brain.live_connected,
+        "gemini_vision_model": gemini_brain.vision_model,
     }
+
+
+@app.get("/api/diagnostics/stream")
+def stream_diagnostics() -> dict[str, Any]:
+    """Measured capture, JPEG, transport and browser decode/render counters."""
+    return stream_grabber.diagnostics()
 
 
 @app.get("/api/state")
@@ -284,6 +395,10 @@ def get_state() -> dict[str, Any]:
     state, _ = vision_engine.step_and_read(
         adb_connected=adb_driver.connected_device is not None,
         adb_device=adb_driver.connected_device,
+        latest_frame=stream_grabber.latest_frame,
+        screen_context=stream_grabber.screen_context,
+        stream_source=stream_grabber.source,
+        stream_fps=stream_grabber.fps,
     )
     return {
         "state": state.model_dump(),
@@ -294,9 +409,62 @@ def get_state() -> dict[str, Any]:
 
 @app.post("/api/command/text")
 async def command_text(req: TextCommandRequest) -> dict[str, Any]:
-    events = process_transcript_text(req.text, is_final=req.is_final, asr_ms=req.asr_ms)
-    await broadcast({"type": "transcript", "transcript": dict(live_transcript_state), "events": events})
-    return {"events": events, "consumed_len": parser.consumed_len}
+    events = process_transcript_text(
+        req.text,
+        is_final=req.is_final,
+        asr_ms=req.asr_ms,
+        bypass_wake=req.bypass_wake,
+    )
+    ai_reply = ""
+    # Hybrid Smart Fallback: if the <50ms local fast-path didn't match a natural-language
+    # or visual command (e.g. "switch to trophy road", "what's on my screen?"), let Gemini Vision act!
+    if not events and req.is_final and gemini_brain.configured and len(req.text.strip().split()) >= 2:
+        ai_res = await asyncio.to_thread(gemini_brain.ask_vision_action, req.text.strip())
+        ai_reply = ai_res.get("reply", "")
+        if ai_res.get("actions"):
+            events = [e.model_dump() for e in queue_manager.history[-len(ai_res["actions"]):]]
+    await broadcast({
+        "type": "transcript",
+        "transcript": dict(live_transcript_state),
+        "events": events,
+        "ai_reply": ai_reply,
+    })
+    return {"events": events, "consumed_len": parser.consumed_len, "ai_reply": ai_reply}
+
+
+@app.post("/api/ai/ask")
+async def ai_ask(req: AiAskRequest) -> dict[str, Any]:
+    res = await asyncio.to_thread(gemini_brain.ask_vision_action, req.prompt.strip())
+    if res.get("actions"):
+        recent = [e.model_dump() for e in queue_manager.history[-len(res["actions"]):]]
+        await broadcast({"type": "transcript", "transcript": dict(live_transcript_state), "events": recent, "ai_reply": res.get("reply", "")})
+    return res
+
+
+@app.post("/api/voice/transcribe")
+async def voice_transcribe(request: Request) -> dict[str, Any]:
+    """Noise-filtered Gemini Audio transcription + instant <15ms fast-path execution."""
+    wav_bytes = await request.body()
+    tr = await asyncio.to_thread(gemini_brain.transcribe_audio_wav, wav_bytes)
+    text = (tr.get("text") or "").strip()
+    asr_ms = float(tr.get("asr_ms") or 0.0)
+    if not text:
+        return {"ok": tr.get("ok", True), "text": "", "events": [], "ai_reply": "", "asr_ms": asr_ms, "error": tr.get("error")}
+
+    events = process_transcript_text(text, is_final=True, asr_ms=asr_ms, bypass_wake=not parser.require_wake_word)
+    ai_reply = ""
+    if not events and gemini_brain.configured and len(text.split()) >= 2:
+        ai_res = await asyncio.to_thread(gemini_brain.ask_vision_action, text)
+        ai_reply = ai_res.get("reply", "")
+        if ai_res.get("actions"):
+            events = [e.model_dump() for e in queue_manager.history[-len(ai_res["actions"]):]]
+    await broadcast({
+        "type": "transcript",
+        "transcript": dict(live_transcript_state),
+        "events": events,
+        "ai_reply": ai_reply,
+    })
+    return {"ok": True, "text": text, "events": events, "ai_reply": ai_reply, "asr_ms": asr_ms}
 
 
 @app.post("/api/command/stream-demo")
@@ -336,8 +504,27 @@ def set_voice_device(req: MicDeviceRequest) -> dict[str, Any]:
     return {"selected": voice_engine.device_index, "armed": voice_engine.armed}
 
 
+@app.post("/api/voice/engine")
+def set_voice_engine(req: VoiceEngineRequest) -> dict[str, Any]:
+    voice_engine.set_engine(req.engine)
+    return {"engine": voice_engine.engine_name, "armed": voice_engine.armed, "error": voice_engine.last_error}
+
+
 @app.post("/api/mode")
 def set_mode(req: ModeRequest) -> dict[str, Any]:
+    global _user_forced_simulation
+    if req.mode == "scrcpy_adb":
+        dev = adb_driver.check_device()
+        stream_grabber.set_adb(adb_driver.adb_path, dev)
+        if not dev:
+            return {"mode": vision_engine.mode, "error": "No authorised Android device is connected over ADB."}
+        phone_size = adb_driver.get_phone_size()
+        if phone_size:
+            vision_engine.calibration.phone_size = phone_size
+            stream_grabber.set_phone_size(phone_size)
+        _user_forced_simulation = False
+    elif req.mode == "simulation":
+        _user_forced_simulation = True
     if req.mode in ("simulation", "scrcpy_adb"):
         vision_engine.mode = req.mode
     return {"mode": vision_engine.mode}
@@ -356,7 +543,11 @@ def auto_calibrate_scrcpy() -> dict[str, Any]:
     win_rect = detect_scrcpy_window(vision_engine.calibration.window_title)
     if not win_rect:
         return {"ok": False, "error": "No open scrcpy window found. Launch scrcpy first."}
-    cfg = build_proportional_calibration(win_rect, vision_engine.calibration.window_title)
+    cfg = build_proportional_calibration(
+        win_rect,
+        vision_engine.calibration.window_title,
+        vision_engine.calibration.phone_size,
+    )
     vision_engine.calibration = cfg
     save_calibration(cfg)
     return {"ok": True, "win_rect": win_rect, "calibration": cfg.model_dump()}
@@ -376,17 +567,38 @@ def inject_threat(req: ThreatRequest) -> dict[str, Any]:
 @app.post("/api/scrcpy/launch")
 def launch_scrcpy() -> dict[str, Any]:
     dev = adb_driver.check_device()
+    stream_grabber.set_adb(adb_driver.adb_path, dev)
+    if dev:
+        vision_engine.mode = "scrcpy_adb"
     ok = adb_driver.launch_scrcpy() if dev else False
     cr_ok = adb_driver.launch_clash_royale() if dev else False
     phone_size = adb_driver.get_phone_size() if dev else None
     if phone_size:
         vision_engine.calibration.phone_size = phone_size
+        stream_grabber.set_phone_size(phone_size)
+    win_rect = None
+    deadline = time.monotonic() + 1.2
+    while ok and not win_rect and time.monotonic() < deadline:
+        win_rect = detect_scrcpy_window(vision_engine.calibration.window_title)
+        if not win_rect:
+            time.sleep(0.08)
+    if win_rect:
+        vision_engine.calibration = build_proportional_calibration(
+            win_rect,
+            vision_engine.calibration.window_title,
+            phone_size or vision_engine.calibration.phone_size,
+        )
+        if phone_size:
+            vision_engine.calibration.phone_size = phone_size
+        save_calibration(vision_engine.calibration)
     return {
         "launched": ok,
         "clash_royale_launched": cr_ok,
         "device": dev,
         "phone_size": phone_size,
         "scrcpy_found": adb_driver.scrcpy_path is not None,
+        "calibrated": win_rect is not None,
+        "win_rect": win_rect,
     }
 
 
@@ -466,7 +678,7 @@ async def vision_mjpeg_stream() -> StreamingResponse:
     async def frame_gen():
         last_bytes = None
         while True:
-            jpg = stream_grabber.latest_jpeg
+            _, jpg, _ = stream_grabber.snapshot()
             if jpg is not None and jpg is not last_bytes:
                 last_bytes = jpg
                 yield (
@@ -478,6 +690,42 @@ async def vision_mjpeg_stream() -> StreamingResponse:
     return StreamingResponse(frame_gen(), media_type="multipart/x-mixed-replace; boundary=frame")
 
 
+@app.websocket("/ws/video")
+async def video_ws(websocket: WebSocket) -> None:
+    """Send one JPEG at a time; wait for browser decode/paint ACK before advancing.
+
+    The client acknowledges the frame it actually rendered, so a slow transport
+    or decoder skips to the newest capture instead of building a stale queue.
+    """
+    await websocket.accept()
+    stream_grabber.add_video_client()
+    sent_id = -1
+    try:
+        while True:
+            frame_id, jpg, _captured_at = stream_grabber.snapshot()
+            if jpg is None or frame_id == sent_id:
+                await asyncio.sleep(0.004)
+                continue
+            sent_id = frame_id
+            sent_at = time.perf_counter()
+            await websocket.send_bytes(struct.pack("!Q", frame_id) + jpg)
+            try:
+                ack = await asyncio.wait_for(websocket.receive_json(), timeout=2.0)
+            except asyncio.TimeoutError:
+                continue
+            if ack.get("type") == "frame_rendered" and int(ack.get("frame_id", -1)) == sent_id:
+                stream_grabber.record_client_frame(
+                    float(ack.get("decode_ms", 0.0)),
+                    float(ack.get("render_ms", 0.0)),
+                    max(0.0, (time.perf_counter() - sent_at) * 1000
+                        - float(ack.get("decode_ms", 0.0)) - float(ack.get("render_ms", 0.0))),
+                )
+    except WebSocketDisconnect:
+        return
+    finally:
+        stream_grabber.remove_video_client()
+
+
 @app.websocket("/ws/events")
 async def events_ws(websocket: WebSocket) -> None:
     await websocket.accept()
@@ -486,6 +734,10 @@ async def events_ws(websocket: WebSocket) -> None:
         state, _ = vision_engine.step_and_read(
             adb_connected=adb_driver.connected_device is not None,
             adb_device=adb_driver.connected_device,
+            latest_frame=stream_grabber.latest_frame,
+            screen_context=stream_grabber.screen_context,
+            stream_source=stream_grabber.source,
+            stream_fps=stream_grabber.fps,
         )
         await websocket.send_json(
             {
@@ -516,3 +768,59 @@ async def events_ws(websocket: WebSocket) -> None:
                 pass
     except WebSocketDisconnect:
         ws_clients.discard(websocket)
+
+
+@app.websocket("/ws/live-audio")
+async def live_audio_ws(websocket: WebSocket) -> None:
+    """Bidirectional Gemini 3.8 Live bridge: browser mic PCM16 <-> Gemini Live <-> ADB tools."""
+    await websocket.accept()
+    audio_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=48)
+    text_q: asyncio.Queue[str] = asyncio.Queue(maxsize=16)
+
+    async def on_event(ev: dict[str, Any]) -> None:
+        try:
+            await websocket.send_json(ev)
+        except Exception:
+            pass
+        if ev.get("type") == "live_tool":
+            recent = [e.model_dump() for e in queue_manager.history[-1:]]
+            await broadcast({"type": "transcript", "transcript": dict(live_transcript_state), "events": recent})
+
+    async def on_audio_out(pcm24k: bytes) -> None:
+        try:
+            await websocket.send_bytes(pcm24k)
+        except Exception:
+            pass
+
+    bridge_task = asyncio.create_task(
+        gemini_brain.run_live_bridge(audio_q, text_q, on_event, on_audio_out)
+    )
+    try:
+        while True:
+            msg = await websocket.receive()
+            if msg["type"] == "websocket.disconnect":
+                break
+            if msg.get("bytes"):
+                if audio_q.full():
+                    try:
+                        audio_q.get_nowait()
+                    except asyncio.QueueEmpty:
+                        pass
+                await audio_q.put(msg["bytes"])
+            elif msg.get("text"):
+                import json as _json
+                try:
+                    data = _json.loads(msg["text"])
+                    if data.get("type") == "text" and data.get("text"):
+                        await text_q.put(str(data["text"]))
+                except Exception:
+                    pass
+    except WebSocketDisconnect:
+        pass
+    finally:
+        await audio_q.put(None)
+        bridge_task.cancel()
+        try:
+            await bridge_task
+        except (asyncio.CancelledError, Exception):
+            pass

@@ -36,11 +36,32 @@ def detect_scrcpy_window(title_hint: str = "scrcpy") -> tuple[int, int, int, int
         return None
 
 
+def fit_rect_to_phone_aspect(
+    win_rect: tuple[int, int, int, int],
+    phone_size: tuple[int, int] | None = None,
+) -> tuple[int, int, int, int]:
+    """Return the centered portrait phone surface inside a possibly letterboxed scrcpy window."""
+    wx, wy, ww, wh = win_rect
+    if phone_size and phone_size[0] > 0 and phone_size[1] > 0:
+        phone_aspect = phone_size[0] / phone_size[1]
+        window_aspect = ww / max(1, wh)
+        if window_aspect > phone_aspect:
+            content_w = max(1, round(wh * phone_aspect))
+            wx += (ww - content_w) // 2
+            ww = content_w
+        elif window_aspect < phone_aspect:
+            content_h = max(1, round(ww / phone_aspect))
+            wy += (wh - content_h) // 2
+            wh = content_h
+    return (wx, wy, ww, wh)
+
+
 def build_proportional_calibration(
     win_rect: tuple[int, int, int, int],
     window_title: str = "scrcpy",
+    phone_size: tuple[int, int] | None = None,
 ) -> CalibrationConfig:
-    wx, wy, ww, wh = win_rect
+    wx, wy, ww, wh = fit_rect_to_phone_aspect(win_rect, phone_size)
     arena_rect = (
         int(wx + 0.05 * ww),
         int(wy + 0.11 * wh),
@@ -68,6 +89,8 @@ def build_proportional_calibration(
     )
     return CalibrationConfig(
         window_title=window_title,
+        scrcpy_rect=(wx, wy, ww, wh),
+        phone_size=phone_size or (1260, 2800),
         arena_rect=arena_rect,
         elixir_bar_rect=elixir_bar_rect,
         hand_slot_rects=hand_slot_rects,

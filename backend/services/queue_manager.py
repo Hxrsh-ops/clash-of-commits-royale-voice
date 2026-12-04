@@ -79,17 +79,18 @@ class ElixirQueueManager:
 
         if clause.kind == "nav" and clause.intent:
             exec_ms, desc = self.driver.perform_nav_action(clause.intent, self.vision.calibration)
+            input_error = self.driver.last_input_error
             ev = ExecutionEvent(
                 event_id=uuid.uuid4().hex[:8],
                 timestamp=time.time(),
-                status="executed",
+                status="error" if input_error else "executed",
                 card_name="MENU",
                 elixir_cost=0,
                 zone=clause.intent,
                 tile_x=9.0,
                 tile_y=16.0,
                 raw_clause=clause.raw_text,
-                reason=desc,
+                reason=f"Input failed: {input_error}" if input_error else desc,
                 latency=LatencyBreakdown(
                     asr_ms=asr_ms,
                     parse_ms=clause.parse_ms,
@@ -103,17 +104,18 @@ class ElixirQueueManager:
 
         if clause.kind == "ability":
             exec_ms = self.driver.trigger_ability(self.vision.calibration, mode=self.vision.mode)
+            input_error = self.driver.last_input_error if self.vision.mode == "scrcpy_adb" else None
             ev = ExecutionEvent(
                 event_id=uuid.uuid4().hex[:8],
                 timestamp=time.time(),
-                status="executed",
+                status="error" if input_error else "executed",
                 card_name="Champion Ability",
                 elixir_cost=1,
                 zone="champion",
                 tile_x=9.0,
                 tile_y=24.0,
                 raw_clause=clause.raw_text,
-                reason="Triggered Champion active ability button",
+                reason=f"Input failed: {input_error}" if input_error else "Triggered Champion active ability button",
                 latency=LatencyBreakdown(
                     asr_ms=asr_ms,
                     parse_ms=clause.parse_ms,
@@ -191,12 +193,14 @@ class ElixirQueueManager:
         asr_ms: float,
     ) -> ExecutionEvent:
         exec_ms = self.driver.deploy_card(slot_idx, tx, ty, self.vision.calibration, mode=self.vision.mode)
-        self.vision.cycle_card(slot_idx)
+        input_error = self.driver.last_input_error if self.vision.mode == "scrcpy_adb" else None
+        if not input_error:
+            self.vision.cycle_card(slot_idx)
         total_ms = round(asr_ms + clause.parse_ms + vision_ms + exec_ms, 2)
         ev = ExecutionEvent(
             event_id=uuid.uuid4().hex[:8],
             timestamp=time.time(),
-            status="executed",
+            status="error" if input_error else "executed",
             card_name=card_name,
             elixir_cost=cost,
             slot=slot_idx,
@@ -204,7 +208,7 @@ class ElixirQueueManager:
             tile_x=tx,
             tile_y=ty,
             raw_clause=clause.raw_text,
-            reason=reason,
+            reason=f"Input failed: {input_error}" if input_error else reason,
             latency=LatencyBreakdown(
                 asr_ms=asr_ms,
                 parse_ms=clause.parse_ms,

@@ -1,26 +1,25 @@
-# RoyaleVoice — Voice-to-Action Clash Royale Controller (PS-AI-01)
+# LEXI — Clash Royale Voice Controller
 
-Ultra-fast, 100% local voice-to-action AI controller for **Clash of Commits (VIT Chennai)** that reads your Clash Royale hand & elixir bar, spots enemy lane threats, and plays real matches hands-free over **scrcpy + ADB**.
+LEXI is a local-first voice and screen controller for Clash Royale. It combines a streaming voice recognizer, incremental command parsing, local vision heuristics, an elixir queue, and Android input over scrcpy/ADB. The UI has a live mirror, operator controls, account scan, calibration preview, and a local match review.
 
-## Core Standout Architecture
-1. **Always-On, Wake-Word-Free Voice Engine (`backend/core/voice_stream.py`)**
-   - Adaptive ambient noise floor rejects hackathon hall chatter; strict Clash Royale intent filter ignores side conversations.
-2. **Mid-Sentence Incremental Clause Execution (`backend/core/incremental_parser.py`)**
-   - Saying *"deploy valkyrie in the middle and then defend right"* deploys **Valkyrie** the instant *"middle"* is heard—without waiting for the rest of the sentence.
-3. **Sub-5ms OpenCV Vision + Enemy Threat Radar (`backend/modules/vision.py`)**
-   - Reads live HSV elixir (`0.0–10.0`), 4-card hand slots, and red enemy threat lanes (powering zero-direction *"Defend!"* callouts).
-4. **Smart Elixir Pre-Buffer Queue (`backend/services/queue_manager.py`)**
-   - Buffers cards spoken early and auto-deploys within 40ms the instant elixir reaches cost (`"cancel"` aborts).
-5. **Option A Fast Driver (`backend/services/adb_driver.py`)**
-   - `scrcpy` Win32 direct clicks (`<5ms`) + persistent `adb shell` fallback on the canonical **18×32 Clash Royale tile grid**.
-6. **eSports Live HUD (`frontend/`) + Offline `llama3.1:8b` AI Coach (`backend/core/coach.py`)**
+## Start
 
-## Quick Start
+On Windows, run:
+
 ```powershell
-# On Clan Hub Laptop (RTX 3070)
-.\start_clan_hub.ps1
-
-# On Teammate Laptops
-powershell -ExecutionPolicy Bypass -File .\setup_teammate.ps1 -HubIP <HUB_IP>
+.\launch_lexi_app.ps1
 ```
-Run tests: `.\.venv\Scripts\pytest.exe -v`
+
+The launcher opens the local control desk at `http://localhost:3000` and starts the backend at port 8000. Connect the phone over USB, enable USB debugging, and accept its authorization prompt. The mirror requests up to 144 FPS, while the stable rate depends on the Android device, USB link, scrcpy build, Windows display path, and browser. LEXI reports measured rates in the live desk.
+
+Run the backend and frontend separately with the commands in [PERFORMANCE_AND_OPERATIONS.md](PERFORMANCE_AND_OPERATIONS.md). That guide describes the measured stream counters, tests, device limitations, and benchmark steps.
+
+## Core components
+
+- Local Vosk voice recognition and a streaming incremental command parser.
+- OpenCV screen context, elixir, hand-template, and threat heuristics.
+- Latest-frame video delivery with browser decode/paint acknowledgements.
+- scrcpy window taps with calibrated ADB input fallback.
+- Optional post-match commentary through an already-running local Ollama service; no paid model is required.
+
+The controller uses visual heuristics rather than a Clash Royale game-state API. Card and threat recognition can be uncertain, so verify the live state and action on the phone during demonstrations.
