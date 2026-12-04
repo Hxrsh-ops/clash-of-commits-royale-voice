@@ -19,7 +19,7 @@ Example: "Valk middle, then Fireball right bridge"
 | musketeer | musketeer, musk, musket |
 | knight | knight |
 | arrows | arrows |
-| skeletons | skeletons, skellies |
+| skeletons | skeletons, skeleton, skelly |
 | giant | giant |
 | the_log | the log, log |
 | mini_pekka | mini pekka, mini |
@@ -62,7 +62,7 @@ Edit this file to match the team's final eight-card deck.
 - **Silence / chatter:** empty or `[unk]` results and sentences without a card and
   location produce no commands.
 - **Repeats:** a stutter ("valk valk middle") is one command; a repeated instruction
-  ("skellies middle then skellies middle") is two.
+  ("skelly middle then skelly middle") is two.
 
 ## Output contract
 
@@ -114,3 +114,13 @@ python scripts/replay_voice.py tests/fixtures/voice/valk_mid_fireball_right.wav
 `tests/test_voice_recorded.py` replays every `tests/fixtures/voice/*.wav` against its
 `.json` expectations; it is skipped until the Vosk model is in `models/vosk/`.
 Record samples with different speakers/accents and with game audio playing.
+
+Every alias word must exist in the Vosk model's vocabulary, or Vosk silently ignores it.
+Check after editing the alias files:
+
+```
+python -c "import json;from vosk import Model,KaldiRecognizer,SetLogLevel;from voice.parser import _load;from voice.recognizer import build_grammar;SetLogLevel(0);KaldiRecognizer(Model('models/vosk'),16000,json.dumps(build_grammar(_load('card_aliases.json'),_load('location_aliases.json'))))"
+```
+
+Any `Ignoring word missing in vocabulary` warning names a word to replace
+(e.g. "skellies" and "peka" are not in vosk-model-small-en-us-0.15; "skelly" and "pekka" are).

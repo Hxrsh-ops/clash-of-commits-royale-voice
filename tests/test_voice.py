@@ -222,7 +222,7 @@ def test_publish_mock_commands():
     ("musk right back", [("musketeer", "right_back")]),
     ("log right", [("the_log", "right_bridge")]),
     ("mini right bridge", [("mini_pekka", "right_bridge")]),
-    ("skellies middle", [("skeletons", "middle")]),
+    ("skelly middle", [("skeletons", "middle")]),
     ("walk middle", [("valkyrie", "middle")]),                 # accent slip
     ("hug left", [("hog_rider", "left_bridge")]),              # accent slip
     ("Valk middle, then Fireball right bridge",
@@ -277,7 +277,7 @@ def test_stutter_repeated_word_is_one_command(parser):
 
 
 def test_repeated_instruction_is_two_commands_in_order(parser):
-    assert final(parser, "skellies middle then skellies middle") == [
+    assert final(parser, "skelly middle then skelly middle") == [
         ("skeletons", "middle"), ("skeletons", "middle")]
 
 
