@@ -24,7 +24,7 @@ def main() -> None:
     worker.start()
     try:
         publish_mock_commands(commands)
-        for _ in range(2):
+        for _ in range(3):
             try:
                 display_result(events.results.get(timeout=2))
             except Empty:
@@ -37,4 +37,11 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dashboard", action="store_true")
+    if parser.parse_args().dashboard:
+        import uvicorn
+        uvicorn.run("api_server:app", host="127.0.0.1", port=8000, workers=1)
+    else:
+        main()

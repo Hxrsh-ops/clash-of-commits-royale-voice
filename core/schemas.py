@@ -1,6 +1,8 @@
 """Stable cross-team contracts. All timestamps use time.monotonic()."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from uuid import uuid4
+from typing import Literal
 
 
 @dataclass(frozen=True)
@@ -9,6 +11,7 @@ class Command:
     location: str
     timestamp: float
     confidence: float | None = None
+    id: str = field(default_factory=lambda: uuid4().hex)
 
 
 @dataclass(frozen=True)
@@ -21,7 +24,7 @@ class Card:
 @dataclass(frozen=True)
 class GameState:
     hand: list[Card]
-    elixir: int
+    elixir: int | None
     match_active: bool
     timestamp: float
 
@@ -29,6 +32,10 @@ class GameState:
 @dataclass(frozen=True)
 class ActionResult:
     command: Command
-    success: bool
+    status: Literal["dispatched", "confirmed", "rejected", "unconfirmed"]
     message: str
     latency_ms: float
+
+    @property
+    def success(self) -> bool:
+        return self.status == 'confirmed'

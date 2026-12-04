@@ -1,4 +1,2 @@
-# Mock integration uses only Python 3.11+ standard library.
-# Tests:
-pytest>=8.3,<10
-# Individual teams should add their optional runtime dependencies when implemented.
+# Compatibility alias. Use requirements.txt for the four-member scaffold.
+-r requirements.txt

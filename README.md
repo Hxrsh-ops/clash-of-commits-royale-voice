@@ -1,42 +1,25 @@
-# RoyaleVoice — Voice-to-Action Clash Royale Controller (PS-AI-01)
+﻿# Lexi controller integration
 
-## Four-member ClashVoice scaffold (Member 3)
+Lexi runs a typed replay against a six-elixir simulated arena. The browser uses the React dashboard from feat/harsh (c7eaf6d) and subscribes to /ws/events. The simulated arena appears when the server identifies the mock executor.
 
-The new standalone scaffold follows the four-member project brief and runs
-without the existing FastAPI/React application. See [setup and ownership](docs/setup.md)
-and [integration contracts](docs/architecture.md).
+## Run on Windows
+
+The team target is Python 3.12. From the repository root:
 
 ```powershell
-python main.py
-python -m pip install -r requirements-scaffold.txt
-python -m pytest tests/test_controller.py tests/test_integration.py -q
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe main.py --dashboard
 ```
 
-The demo uses mock voice, vision, and input adapters. It prints two verified
-actions and shuts down. Hardware input, Vosk, and PySide6 remain team TODOs.
-The existing application and its requirements below are preserved separately.
+Open http://127.0.0.1:8000 and send **Valk middle, then Fireball right bridge**. The history shows Valkyrie dispatched and confirmed, followed by Fireball rejected for insufficient elixir. The final hand has two elixir. Restart the server to replay from six. Multiple tabs share one controller. Refreshing a tab restores recent history.
 
-Ultra-fast, 100% local voice-to-action AI controller for **Clash of Commits (VIT Chennai)** that reads your Clash Royale hand & elixir bar, spots enemy lane threats, and plays real matches hands-free over **scrcpy + ADB**.
+The server serves the mock dashboard directly from frontend/public. To build the full React prototype, run `npm --prefix frontend install` and `npm --prefix frontend run build`, then restart the server. Both use the same mock view.
 
-## Core Standout Architecture
-1. **Always-On, Wake-Word-Free Voice Engine (`backend/core/voice_stream.py`)**
-   - Adaptive ambient noise floor rejects hackathon hall chatter; strict Clash Royale intent filter ignores side conversations.
-2. **Mid-Sentence Incremental Clause Execution (`backend/core/incremental_parser.py`)**
-   - Saying *"deploy valkyrie in the middle and then defend right"* deploys **Valkyrie** the instant *"middle"* is heard—without waiting for the rest of the sentence.
-3. **Sub-5ms OpenCV Vision + Enemy Threat Radar (`backend/modules/vision.py`)**
-   - Reads live HSV elixir (`0.0–10.0`), 4-card hand slots, and red enemy threat lanes (powering zero-direction *"Defend!"* callouts).
-4. **Smart Elixir Pre-Buffer Queue (`backend/services/queue_manager.py`)**
-   - Buffers cards spoken early and auto-deploys within 40ms the instant elixir reaches cost (`"cancel"` aborts).
-5. **Option A Fast Driver (`backend/services/adb_driver.py`)**
-   - `scrcpy` Win32 direct clicks (`<5ms`) + persistent `adb shell` fallback on the canonical **18×32 Clash Royale tile grid**.
-6. **eSports Live HUD (`frontend/`) + Offline `llama3.1:8b` AI Coach (`backend/core/coach.py`)**
+Run the same scenario in the terminal with `python main.py`. Run the active tests with `python -m pytest -q`.
 
-## Quick Start
-```powershell
-# On Clan Hub Laptop (RTX 3070)
-.\start_clan_hub.ps1
+## Integration
 
-# On Teammate Laptops
-powershell -ExecutionPolicy Bypass -File .\setup_teammate.ps1 -HubIP <HUB_IP>
-```
-Run tests: `.\.venv\Scripts\pytest.exe -v`
+Member 1 owns voice, Member 2 owns vision, Member 3 owns controller and device integration, and Member 4 owns the dashboard and overlay. The current dashboard entry point uses mock observations and typed input. Live capture, speech, overlay, lobby navigation, physical device testing and hardware latency measurements remain pending.
+
+See [architecture](docs/architecture.md) for the message contracts. The prototype in legacy/ preserves earlier team work.

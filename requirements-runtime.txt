@@ -1,0 +1,9 @@
+# Optional dependencies for the planned individual team modules.
+# Install only when working on real voice, vision, or desktop UI integration.
+vosk>=0.3.45
+sounddevice>=0.5
+RapidFuzz>=3
+opencv-python-headless>=4.10
+numpy>=1.26
+mss>=9
+PySide6>=6.7
