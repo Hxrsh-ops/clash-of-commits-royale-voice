@@ -1,5 +1,21 @@
 # RoyaleVoice — Voice-to-Action Clash Royale Controller (PS-AI-01)
 
+## Four-member ClashVoice scaffold (Member 3)
+
+The new standalone scaffold follows the four-member project brief and runs
+without the existing FastAPI/React application. See [setup and ownership](docs/setup.md)
+and [integration contracts](docs/architecture.md).
+
+```powershell
+python main.py
+python -m pip install -r requirements-scaffold.txt
+python -m pytest tests/test_controller.py tests/test_integration.py -q
+```
+
+The demo uses mock voice, vision, and input adapters. It prints two verified
+actions and shuts down. Hardware input, Vosk, and PySide6 remain team TODOs.
+The existing application and its requirements below are preserved separately.
+
 Ultra-fast, 100% local voice-to-action AI controller for **Clash of Commits (VIT Chennai)** that reads your Clash Royale hand & elixir bar, spots enemy lane threats, and plays real matches hands-free over **scrcpy + ADB**.
 
 ## Core Standout Architecture
