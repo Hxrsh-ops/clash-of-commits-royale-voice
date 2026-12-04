@@ -54,6 +54,53 @@ class ElixirQueueManager:
         if clause.kind == "control" and clause.intent == "cancel":
             return self.clear_queue()
 
+        if clause.kind == "wake":
+            ev = ExecutionEvent(
+                event_id=uuid.uuid4().hex[:8],
+                timestamp=time.time(),
+                status="executed",
+                card_name="LEXI",
+                elixir_cost=0,
+                zone=clause.intent or "wake",
+                tile_x=9.0,
+                tile_y=16.0,
+                raw_clause=clause.raw_text,
+                reason="LEXI awake — sidebar expanded" if clause.intent == "wake" else "LEXI minimized to pill",
+                latency=LatencyBreakdown(
+                    asr_ms=asr_ms,
+                    parse_ms=clause.parse_ms,
+                    vision_ms=0.0,
+                    exec_ms=0.0,
+                    total_ms=round(asr_ms + clause.parse_ms, 2),
+                ),
+            )
+            self.history.append(ev)
+            return ev
+
+        if clause.kind == "nav" and clause.intent:
+            exec_ms, desc = self.driver.perform_nav_action(clause.intent, self.vision.calibration)
+            ev = ExecutionEvent(
+                event_id=uuid.uuid4().hex[:8],
+                timestamp=time.time(),
+                status="executed",
+                card_name="MENU",
+                elixir_cost=0,
+                zone=clause.intent,
+                tile_x=9.0,
+                tile_y=16.0,
+                raw_clause=clause.raw_text,
+                reason=desc,
+                latency=LatencyBreakdown(
+                    asr_ms=asr_ms,
+                    parse_ms=clause.parse_ms,
+                    vision_ms=0.0,
+                    exec_ms=exec_ms,
+                    total_ms=round(asr_ms + clause.parse_ms + exec_ms, 2),
+                ),
+            )
+            self.history.append(ev)
+            return ev
+
         if clause.kind == "ability":
             exec_ms = self.driver.trigger_ability(self.vision.calibration, mode=self.vision.mode)
             ev = ExecutionEvent(

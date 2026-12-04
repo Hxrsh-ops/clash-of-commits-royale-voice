@@ -74,7 +74,7 @@ def scan_account_from_frame(
 
     joined = " | ".join(texts)
     screen_type = "home"
-    if any(k in joined.lower() for k in ("battle deck", "average elixir", "tower troop")):
+    if any(k in joined.lower() for k in ("decks", "collection", "battle deck", "average elixir", "tower troop")):
         screen_type = "deck"
     elif any(k in joined.lower() for k in ("double elixir", "triple elixir", "sudden death")) or (
         len(texts) <= 4 and "battle" not in joined.lower()
@@ -110,12 +110,12 @@ def scan_account_from_frame(
     # If on Deck screen, match 4x2 grid of Battle Deck cards against 120 templates
     detected_deck: list[dict[str, Any]] = []
     if screen_type == "deck" and templates:
-        # Standard 4x2 deck grid occupies roughly y: 0.21..0.52, x: 0.06..0.94
+        # Standard 4x2 deck grid in current Clash Royale UI sits around y: 0.23..0.52, x: 0.06..0.94
         for row in range(2):
             for col in range(4):
-                x1 = int((0.07 + col * 0.22) * w)
-                y1 = int((0.215 + row * 0.145) * h)
-                cw = int(0.19 * w)
+                x1 = int((0.065 + col * 0.222) * w)
+                y1 = int((0.235 + row * 0.145) * h)
+                cw = int(0.195 * w)
                 ch = int(0.125 * h)
                 crop = frame_bgr[y1 : y1 + ch, x1 : x1 + cw]
                 if crop.size == 0:
@@ -209,3 +209,31 @@ def annotate_live_frame_b64(
     if not ok:
         return {"ok": False}
     return {"ok": True, "source": source, "image_b64": base64.b64encode(buf.tobytes()).decode("ascii")}
+
+
+def annotate_live_frame_bytes(
+    frame_bgr: np.ndarray,
+    elixir: float,
+    hand_slots: list[dict[str, Any]],
+    threat_lane: str,
+    source: str,
+) -> bytes | None:
+    """Fast JPEG bytes encoder for MJPEG live broadcast stream."""
+    h, w = frame_bgr.shape[:2]
+    target_w = 420
+    target_h = int(target_w * h / max(1, w))
+    vis = cv2.resize(frame_bgr, (target_w, target_h))
+
+    ax1, ay1 = int(0.05 * target_w), int(0.11 * target_h)
+    ax2, ay2 = int(0.95 * target_w), int(0.73 * target_h)
+    cv2.rectangle(vis, (ax1, ay1), (ax2, ay2), (245, 183, 49), 2)
+    cv2.putText(vis, f"LEXI LIVE [{source}]", (ax1 + 6, ay1 + 16), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (245, 183, 49), 1)
+
+    if threat_lane in ("left", "right"):
+        tx1 = ax1 if threat_lane == "left" else (ax1 + ax2) // 2
+        tx2 = (ax1 + ax2) // 2 if threat_lane == "left" else ax2
+        cv2.rectangle(vis, (tx1, ay1), (tx2, (ay1 + ay2) // 2), (68, 68, 239), 2)
+        cv2.putText(vis, f"THREAT {threat_lane.upper()}", (tx1 + 8, ay1 + 36), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (68, 68, 239), 2)
+
+    ok, buf = cv2.imencode(".jpg", vis, [int(cv2.IMWRITE_JPEG_QUALITY), 78])
+    return buf.tobytes() if ok else None
