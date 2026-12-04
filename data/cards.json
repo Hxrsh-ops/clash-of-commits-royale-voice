@@ -1,0 +1,10 @@
+[
+  {"name": "valkyrie", "cost": 4},
+  {"name": "fireball", "cost": 4},
+  {"name": "hog_rider", "cost": 4},
+  {"name": "musketeer", "cost": 4},
+  {"name": "the_log", "cost": 2},
+  {"name": "skeletons", "cost": 1},
+  {"name": "ice_spirit", "cost": 1},
+  {"name": "cannon", "cost": 3}
+]
