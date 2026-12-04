@@ -14,6 +14,7 @@ export default defineConfig(({ mode }) => {
       port: 5173,
       proxy: {
         '/api': apiTarget,
+        '/static': apiTarget,
         '/ws': {
           target: wsTarget,
           ws: true,

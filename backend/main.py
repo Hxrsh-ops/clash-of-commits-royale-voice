@@ -11,13 +11,17 @@ Coordinates:
 from __future__ import annotations
 
 import asyncio
+import subprocess
 import time
+import urllib.request
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from backend.config import OLLAMA_BASE_URL, OLLAMA_MODEL
@@ -188,11 +192,34 @@ async def _background_tick() -> None:
         )
 
 
+def _ensure_ollama_running() -> None:
+    try:
+        op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        op.open(f"{OLLAMA_BASE_URL}/api/tags", timeout=1.5).close()
+        return
+    except Exception:
+        pass
+    try:
+        subprocess.Popen(
+            ["ollama", "serve"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        pass
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]
     global event_loop
     event_loop = asyncio.get_running_loop()
-    adb_driver.check_device()
+    _ensure_ollama_running()
+    dev = adb_driver.check_device()
+    if dev:
+        vision_engine.mode = "scrcpy_adb"
+        psize = adb_driver.get_phone_size()
+        if psize:
+            vision_engine.calibration.phone_size = psize
     task = asyncio.create_task(_background_tick())
     try:
         yield
@@ -201,7 +228,7 @@ async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]
         voice_engine.stop()
 
 
-app = FastAPI(title="RoyaleVoice — Clash of Commits PS-AI-01", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="LEXI — Clash Royale AI Trainer Engine", version="2.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -209,6 +236,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+_CARDS_DIR = Path(__file__).resolve().parent.parent / "demo_workspace" / "card_templates"
+if _CARDS_DIR.exists():
+    app.mount("/static/cards", StaticFiles(directory=str(_CARDS_DIR)), name="cards")
 
 
 @app.get("/api/health")
@@ -438,6 +469,24 @@ async def events_ws(websocket: WebSocket) -> None:
             }
         )
         while True:
-            await websocket.receive_text()
+            raw_msg = await websocket.receive_text()
+            try:
+                import json as _json
+                msg = _json.loads(raw_msg)
+                if msg.get("type") == "voice_partial":
+                    events = process_transcript_text(
+                        msg.get("text", ""),
+                        is_final=bool(msg.get("is_final", False)),
+                        asr_ms=float(msg.get("asr_ms", 35.0)),
+                    )
+                    await broadcast(
+                        {
+                            "type": "transcript",
+                            "transcript": dict(live_transcript_state),
+                            "events": events,
+                        }
+                    )
+            except Exception:
+                pass
     except WebSocketDisconnect:
         ws_clients.discard(websocket)

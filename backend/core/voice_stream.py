@@ -41,7 +41,11 @@ class AlwaysOnVoiceEngine:
     def _ensure_model(self) -> None:
         if self._model is None:
             from faster_whisper import WhisperModel
-            self._model = WhisperModel("base.en", device="cpu", compute_type="int8")
+            # Prefer small.en if cached locally for sharper accent accuracy, fallback to base.en
+            try:
+                self._model = WhisperModel("small.en", device="cpu", compute_type="int8", local_files_only=True)
+            except Exception:
+                self._model = WhisperModel("base.en", device="cpu", compute_type="int8")
             self.model_loaded = True
 
     def start(self) -> bool:
