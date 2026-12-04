@@ -1,0 +1,2 @@
+# Compatibility alias. Use requirements.txt for the four-member scaffold.
+-r requirements.txt
