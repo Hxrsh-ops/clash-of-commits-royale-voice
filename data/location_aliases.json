@@ -1,0 +1,10 @@
+{
+  "middle": ["middle", "mid", "center", "centre"],
+  "left_bridge": ["left bridge", "bridge left", "left lane", "left"],
+  "right_bridge": ["right bridge", "bridge right", "right lane", "right"],
+  "left_back": ["left back", "back left", "behind left tower"],
+  "right_back": ["right back", "back right", "behind right tower"],
+  "behind_king": ["behind king", "behind king tower", "behind the king", "back middle"],
+  "left_tower": ["left tower", "enemy left tower", "left princess"],
+  "right_tower": ["right tower", "enemy right tower", "right princess"]
+}
