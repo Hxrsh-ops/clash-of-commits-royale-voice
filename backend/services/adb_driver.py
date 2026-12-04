@@ -105,7 +105,15 @@ class AdbScrcpyDriver:
             return False
         try:
             subprocess.Popen(
-                [self.scrcpy_path, "--window-title", "scrcpy", "--max-fps", "60", "--stay-awake"],
+                [
+                    self.scrcpy_path,
+                    "--window-title", "scrcpy",
+                    "--max-fps", "60",
+                    "--stay-awake",
+                    "--window-x", "40",
+                    "--window-y", "40",
+                    "--window-height", "920",
+                ],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
