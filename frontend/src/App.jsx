@@ -56,6 +56,10 @@ export default function App() {
   const [wsConnected, setWsConnected] = useState(false)
   const [chimesEnabled, setChimesEnabled] = useState(true)
   const [calPreview, setCalPreview] = useState(null)
+  const [lexiProfile, setLexiProfile] = useState(null)
+  const [scanningAccount, setScanningAccount] = useState(false)
+  const [liveFeedOn, setLiveFeedOn] = useState(false)
+  const [liveFrame, setLiveFrame] = useState(null)
   const wsRef = useRef(null)
   const chimesRef = useRef(true)
 
@@ -135,6 +139,35 @@ export default function App() {
     }
   }, [])
 
+  useEffect(() => {
+    fetch('/api/lexi/profile')
+      .then((r) => r.json())
+      .then((d) => {
+        if (d.profile) setLexiProfile(d.profile)
+      })
+      .catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    if (!liveFeedOn) return
+    let active = true
+    const poll = async () => {
+      try {
+        const res = await fetch('/api/vision/live-frame')
+        const data = await res.json()
+        if (active && data.ok) setLiveFrame(data)
+      } catch {
+        // ignore transient frame poll errors
+      }
+    }
+    poll()
+    const id = setInterval(poll, 700)
+    return () => {
+      active = false
+      clearInterval(id)
+    }
+  }, [liveFeedOn])
+
   const toggleMic = async () => {
     const res = await fetch('/api/voice/arm', {
       method: 'POST',
@@ -198,6 +231,17 @@ export default function App() {
     })
   }
 
+  const scanAccount = async () => {
+    setScanningAccount(true)
+    try {
+      const res = await fetch('/api/lexi/scan-account', { method: 'POST' })
+      const data = await res.json()
+      if (data.ok && data.profile) setLexiProfile(data.profile)
+    } finally {
+      setScanningAccount(false)
+    }
+  }
+
   const fetchCoach = async () => {
     setCoachLoading(true)
     try {
@@ -242,7 +286,7 @@ export default function App() {
           <div>
             <div className="flex items-center gap-2">
               <h1 className="font-bold tracking-tight text-lg text-white">
-                RoyaleVoice
+                LEXI
               </h1>
               <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
                 PS-AI-01
@@ -252,7 +296,7 @@ export default function App() {
               </span>
             </div>
             <p className="text-xs text-slate-400">
-              Always-On Incremental Streaming Clash Royale Controller
+              Live Phone Vision (Member 2) + Always-On Voice Clash Royale AI
             </p>
           </div>
         </div>
@@ -676,6 +720,68 @@ export default function App() {
               <p className="text-xs text-slate-500">
                 Uses local Ollama `llama3.1:8b` out-of-band after matches to critique elixir efficiency and reaction speed without adding live lag.
               </p>
+            )}
+          </div>
+
+          {/* LEXI Live Phone Account & CV Stream */}
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                <Smartphone className="w-4 h-4 text-sky-400" />
+                LEXI Phone Vision & Account
+              </span>
+              <div className="flex gap-1.5">
+                <button
+                  onClick={scanAccount}
+                  disabled={scanningAccount}
+                  className="rounded-lg bg-sky-500/20 border border-sky-500/40 hover:bg-sky-500/30 px-2.5 py-1 text-[11px] font-medium text-sky-200 disabled:opacity-50"
+                >
+                  {scanningAccount ? 'Scanning...' : 'Scan Account/Deck'}
+                </button>
+                <button
+                  onClick={() => setLiveFeedOn((v) => !v)}
+                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium ${
+                    liveFeedOn
+                      ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-200'
+                      : 'bg-slate-800 border-slate-700 text-slate-300'
+                  }`}
+                >
+                  {liveFeedOn ? 'Live CV ON' : 'Live CV Feed'}
+                </button>
+              </div>
+            </div>
+
+            {lexiProfile && (
+              <div className="rounded-xl border border-slate-800 bg-slate-950 p-2.5 text-xs space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-amber-300">
+                    {lexiProfile.player_name}
+                  </span>
+                  <span className="text-[11px] font-mono text-slate-400">
+                    Gold: {lexiProfile.gold ?? '—'} · Gems: {lexiProfile.gems ?? '—'}
+                  </span>
+                </div>
+                {lexiProfile.detected_deck?.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-1">
+                    {lexiProfile.detected_deck.map((c) => (
+                      <span
+                        key={c.slot}
+                        className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700"
+                      >
+                        {c.name} ({c.elixir}⚡)
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {liveFeedOn && liveFrame?.image_b64 && (
+              <img
+                src={`data:image/jpeg;base64,${liveFrame.image_b64}`}
+                alt="LEXI Live Phone CV"
+                className="w-full max-h-80 object-contain rounded-xl border border-emerald-500/30 bg-black"
+              />
             )}
           </div>
         </section>
