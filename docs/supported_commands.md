@@ -88,19 +88,7 @@ Each instruction: `CommandQueue.submit(Command(card, location, timestamp, confid
 `accepted` is false when the queue refused it (paused, full or duplicate).
 A failing event consumer is logged and never stalls the voice worker.
 
-### Proposed schema extension (needs Member 3's agreement)
-
-The brief's result messages reference a command `id`. To link controller results
-back to voice commands, add optional fields to `Command` in `core/schemas.py`:
-
-```python
-id: str | None = None      # "b1-2"
-batch: str | None = None   # utterance id, "b1"
-order: int | None = None   # 1-based position in the utterance
-```
-
-`voice.parser.make_command` already fills any of these fields the schema defines,
-so no voice change is needed once they are added.
+Voice command events use the queued Command.id. Controller results reference the same identifier as command_id. Batch and order describe the instruction's position within a spoken utterance.
 
 ## Testing
 

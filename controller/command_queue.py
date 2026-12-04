@@ -14,16 +14,22 @@ class CommandQueue:
         self._seen: set[Command] = set()
 
     def submit(self, command: Command) -> bool:
-        # Voice must reuse the original timestamp when republishing a partial.
+        return self.submit_batch([command])
+
+    def submit_batch(self, commands: list[Command]) -> bool:
         with self.lock:
-            self._seen = {c for c in self._seen if c.timestamp >= command.timestamp - 10}
-            if self.paused or command in self._seen:
+            if not commands or self.paused:
                 return False
-            try:
+            cutoff = max(c.timestamp for c in commands) - 10
+            self._seen = {c for c in self._seen if c.timestamp >= cutoff}
+            ids = {c.id for c in commands}
+            if len(ids) != len(commands) or ids.intersection(c.id for c in self._seen):
+                return False
+            if len(commands) + self._queue.qsize() > self._queue.maxsize:
+                return False
+            for command in commands:
                 self._queue.put_nowait(command)
-            except Full:
-                return False
-            self._seen.add(command)
+            self._seen.update(commands)
             return True
 
     def get(self, timeout: float = 0.05) -> Command:

@@ -5,4 +5,6 @@ from main import main
 
 def test_mock_integration(capsys):
     main()
-    assert capsys.readouterr().out.count("OK:") == 2
+    output = capsys.readouterr().out.splitlines()
+    assert [line.split(':')[0] for line in output] == ['DISPATCHED', 'CONFIRMED', 'REJECTED']
+    assert 'Insufficient elixir' in output[-1]

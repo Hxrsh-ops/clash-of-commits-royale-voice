@@ -14,8 +14,10 @@ def validate(command: Command, state: GameState | None, now: float, config: Cont
     card = next((card for card in state.hand if card.name == command.card), None)
     if card is None:
         raise ValueError("Card is not in the current hand")
-    if card.slot not in range(4) or card.cost < 0:
+    if card.slot not in range(1, 5) or card.cost < 0:
         raise ValueError("Invalid card metadata")
+    if state.elixir is None:
+        raise ValueError('Elixir is unknown')
     if state.elixir < card.cost:
         raise ValueError("Insufficient elixir")
     return card

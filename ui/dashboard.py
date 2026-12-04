@@ -4,6 +4,6 @@ from core.schemas import ActionResult
 
 
 def display_result(result: ActionResult) -> None:
-    status = "OK" if result.success else "REJECTED"
+    status = result.status.upper()
     print(f"{status}: {result.command.card} -> {result.command.location}: "
           f"{result.message} ({result.latency_ms:.1f} ms)")

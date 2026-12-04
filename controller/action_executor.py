@@ -23,7 +23,7 @@ class MockActionExecutor:
     def dispatch(self, card: Card, position: tuple[float, float]) -> None:
         with self.lock:
             state = self.state_store.latest()
-            if state is None or card not in state.hand or state.elixir < card.cost:
+            if state is None or card not in state.hand or state.elixir is None or state.elixir < card.cost:
                 raise ValueError("Mock state changed before dispatch")
             self.actions.append((card.slot, position))
             # TODO Member 3: replace with a configured permitted input adapter.
