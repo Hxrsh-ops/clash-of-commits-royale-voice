@@ -10,7 +10,7 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react(), tailwindcss()],
     server: {
-      host: '127.0.0.1',
+      host: '0.0.0.0',
       port: 5173,
       proxy: {
         '/api': apiTarget,
@@ -18,6 +18,12 @@ export default defineConfig(({ mode }) => {
         '/ws': {
           target: wsTarget,
           ws: true,
+          configure: (proxy) => {
+            proxy.on('error', () => {})
+            proxy.on('proxyReqWs', (_proxyReq, _req, socket) => {
+              socket.on('error', () => {})
+            })
+          },
         },
       },
     },

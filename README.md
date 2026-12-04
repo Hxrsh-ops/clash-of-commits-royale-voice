@@ -1,25 +1,25 @@
-# Lexi controller integration
+# LEXI — Clash Royale Voice Controller
 
-Lexi runs a typed replay against a six-elixir simulated arena. The browser uses the React dashboard from feat/harsh (c7eaf6d) and subscribes to /ws/events. The simulated arena appears when the server identifies the mock executor.
+LEXI is a local-first voice and screen controller for Clash Royale. It combines a streaming voice recognizer, incremental command parsing, local vision heuristics, an elixir queue, and Android input over scrcpy/ADB. The UI has a live mirror, operator controls, account scan, calibration preview, and a local match review.
 
-## Run on Windows
+## Start
 
-The team target is Python 3.12. From the repository root:
+On Windows, run:
 
 ```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe main.py --dashboard
+.\launch_lexi_app.ps1
 ```
 
-Open http://127.0.0.1:8000 and send **Valk middle, then Fireball right bridge**. The history shows Valkyrie dispatched and confirmed, followed by Fireball rejected for insufficient elixir. The final hand has two elixir. Restart the server to replay from six. Multiple tabs share one controller. Refreshing a tab restores recent history.
+The launcher opens the local control desk at `http://localhost:3000` and starts the backend at port 8000. Connect the phone over USB, enable USB debugging, and accept its authorization prompt. The mirror requests up to 144 FPS, while the stable rate depends on the Android device, USB link, scrcpy build, Windows display path, and browser. LEXI reports measured rates in the live desk.
 
-The server serves the mock dashboard directly from frontend/public. To build the full React prototype, run `npm --prefix frontend install` and `npm --prefix frontend run build`, then restart the server. Both use the same mock view.
+Run the backend and frontend separately with the commands in [PERFORMANCE_AND_OPERATIONS.md](PERFORMANCE_AND_OPERATIONS.md). That guide describes the measured stream counters, tests, device limitations, and benchmark steps.
 
-Run the same scenario in the terminal with `python main.py`. Run the active tests with `python -m pytest -q`.
+## Core components
 
-## Integration
+- Local Vosk voice recognition and a streaming incremental command parser.
+- OpenCV screen context, elixir, hand-template, and threat heuristics.
+- Latest-frame video delivery with browser decode/paint acknowledgements.
+- scrcpy window taps with calibrated ADB input fallback.
+- Optional post-match commentary through an already-running local Ollama service; no paid model is required.
 
-Member 1 owns voice, Member 2 owns vision, Member 3 owns controller and device integration, and Member 4 owns the dashboard and overlay. The dashboard accepts typed commands or local Vosk speech against the simulated arena. Install requirements-voice.txt and extract the English Vosk model so models/vosk/am/final.mdl exists. Select **Enable microphone** to start capture and **Stop microphone** to release it and pause. Select **Resume** to accept plays again. Live screen capture, overlay, lobby navigation and physical phone verification remain pending.
-
-See [architecture](docs/architecture.md) for the message contracts. The prototype in legacy/ preserves earlier team work.
+The controller uses visual heuristics rather than a Clash Royale game-state API. Card and threat recognition can be uncertain, so verify the live state and action on the phone during demonstrations.
