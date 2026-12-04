@@ -1,17 +1,182 @@
 """
-Central FastAPI + WebSocket hub for Clash of Commits.
-Keep route registrations modular:
-  - Member 1 -> backend/core/
-  - Member 2 -> backend/modules/
-  - Member 3 -> backend/services/
+Central FastAPI + WebSocket Hub for Voice-to-Action Clash Royale Controller.
+Coordinates:
+  - Always-On Streaming Voice (Member 1)
+  - Incremental Mid-Sentence Clause Parser (Member 1)
+  - OpenCV Vision + Live Match Simulator (Member 2)
+  - Smart Elixir Queue + Persistent ADB/scrcpy Driver (Member 3)
+  - Local llama3.1:8b Post-Match AI Coach (Member 4)
 """
+
+from __future__ import annotations
+
+import asyncio
+import time
+from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
 
-from backend.config import OLLAMA_BASE_URL, OLLAMA_MODEL, OLLAMA_VISION_MODEL
+from backend.config import OLLAMA_BASE_URL, OLLAMA_MODEL
+from backend.core.coach import generate_coach_report
+from backend.core.incremental_parser import IncrementalCommandParser
+from backend.core.models import CalibrationConfig
+from backend.core.voice_stream import AlwaysOnVoiceEngine
+from backend.modules.vision import VisionEngine, save_calibration
+from backend.services.adb_driver import AdbScrcpyDriver
+from backend.services.queue_manager import ElixirQueueManager
 
-app = FastAPI(title="Clash of Commits — Clan Hub API", version="0.1.0")
+
+class TextCommandRequest(BaseModel):
+    text: str
+    is_final: bool = True
+    asr_ms: float = 0.0
+
+
+class StreamSimulateRequest(BaseModel):
+    text: str
+    step_delay_ms: int = 180
+
+
+class ModeRequest(BaseModel):
+    mode: str  # "simulation" | "scrcpy_adb"
+
+
+class ThreatRequest(BaseModel):
+    lane: str = "right"
+    intensity: float = 0.9
+
+
+class VoiceToggleRequest(BaseModel):
+    armed: bool
+
+
+vision_engine = VisionEngine()
+adb_driver = AdbScrcpyDriver()
+queue_manager = ElixirQueueManager(vision_engine, adb_driver)
+parser = IncrementalCommandParser()
+ws_clients: set[WebSocket] = set()
+event_loop: asyncio.AbstractEventLoop | None = None
+
+live_transcript_state: dict[str, Any] = {
+    "raw_text": "",
+    "consumed_len": 0,
+    "is_final": True,
+    "audio_level": 0.0,
+    "speech_active": False,
+}
+
+
+async def broadcast(payload: dict[str, Any]) -> None:
+    dead: list[WebSocket] = []
+    for ws in list(ws_clients):
+        try:
+            await ws.send_json(payload)
+        except Exception:
+            dead.append(ws)
+    for ws in dead:
+        ws_clients.discard(ws)
+
+
+def process_transcript_text(text: str, is_final: bool = True, asr_ms: float = 0.0) -> list[dict[str, Any]]:
+    live_transcript_state["raw_text"] = text
+    live_transcript_state["is_final"] = is_final
+    clauses = parser.feed_partial(text, is_final=is_final)
+    live_transcript_state["consumed_len"] = parser.consumed_len
+
+    state, vision_ms = vision_engine.step_and_read(
+        adb_connected=adb_driver.connected_device is not None,
+        adb_device=adb_driver.connected_device,
+    )
+    events_out: list[dict[str, Any]] = []
+    for cl in clauses:
+        ev = queue_manager.submit_clause(cl, state, vision_ms=vision_ms, asr_ms=asr_ms)
+        events_out.append(ev.model_dump())
+    return events_out
+
+
+def _voice_on_partial(text: str, is_final: bool, asr_ms: float) -> None:
+    events = process_transcript_text(text, is_final=is_final, asr_ms=asr_ms)
+    if event_loop and event_loop.is_running():
+        asyncio.run_coroutine_threadsafe(
+            broadcast(
+                {
+                    "type": "transcript",
+                    "transcript": dict(live_transcript_state),
+                    "events": events,
+                }
+            ),
+            event_loop,
+        )
+
+
+def _voice_on_level(level: float, speech_active: bool) -> None:
+    live_transcript_state["audio_level"] = level
+    live_transcript_state["speech_active"] = speech_active
+
+
+voice_engine = AlwaysOnVoiceEngine(on_partial=_voice_on_partial, on_audio_level=_voice_on_level)
+
+
+async def _background_tick() -> None:
+    adb_check_counter = 0
+    while True:
+        await asyncio.sleep(0.08)
+        adb_check_counter += 1
+        if adb_check_counter % 25 == 0:
+            adb_driver.check_device()
+
+        state, vision_ms = vision_engine.step_and_read(
+            adb_connected=adb_driver.connected_device is not None,
+            adb_device=adb_driver.connected_device,
+        )
+        fired = queue_manager.tick_queue(state, vision_ms=vision_ms)
+        if fired:
+            state, _ = vision_engine.step_and_read(
+                adb_connected=adb_driver.connected_device is not None,
+                adb_device=adb_driver.connected_device,
+            )
+
+        await broadcast(
+            {
+                "type": "tick",
+                "state": state.model_dump(),
+                "queue": [
+                    {
+                        "card": q.clause.card_name or q.clause.intent,
+                        "zone": q.clause.zone,
+                        "raw": q.clause.raw_text,
+                    }
+                    for q in queue_manager.pending
+                ],
+                "transcript": dict(live_transcript_state),
+                "voice": {
+                    "armed": voice_engine.armed,
+                    "model_loaded": voice_engine.model_loaded,
+                    "ambient_rms": round(voice_engine.ambient_rms, 4),
+                    "error": voice_engine.last_error,
+                },
+                "new_events": [e.model_dump() for e in fired],
+            }
+        )
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]
+    global event_loop
+    event_loop = asyncio.get_running_loop()
+    adb_driver.check_device()
+    task = asyncio.create_task(_background_tick())
+    try:
+        yield
+    finally:
+        task.cancel()
+        voice_engine.stop()
+
+
+app = FastAPI(title="RoyaleVoice — Clash of Commits PS-AI-01", version="1.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -22,22 +187,114 @@ app.add_middleware(
 
 
 @app.get("/api/health")
-def health() -> dict[str, str]:
+def health() -> dict[str, Any]:
     return {
         "status": "ready",
+        "mode": vision_engine.mode,
+        "adb_binary": adb_driver.adb_path is not None,
+        "scrcpy_binary": adb_driver.scrcpy_path is not None,
+        "adb_device": adb_driver.connected_device,
         "ollama_url": OLLAMA_BASE_URL,
         "model": OLLAMA_MODEL,
-        "vision_model": OLLAMA_VISION_MODEL,
+        "voice_armed": voice_engine.armed,
     }
+
+
+@app.get("/api/state")
+def get_state() -> dict[str, Any]:
+    state, _ = vision_engine.step_and_read(
+        adb_connected=adb_driver.connected_device is not None,
+        adb_device=adb_driver.connected_device,
+    )
+    return {
+        "state": state.model_dump(),
+        "history": [e.model_dump() for e in queue_manager.history[-25:]],
+        "queue": [q.clause.model_dump() for q in queue_manager.pending],
+    }
+
+
+@app.post("/api/command/text")
+async def command_text(req: TextCommandRequest) -> dict[str, Any]:
+    events = process_transcript_text(req.text, is_final=req.is_final, asr_ms=req.asr_ms)
+    await broadcast({"type": "transcript", "transcript": dict(live_transcript_state), "events": events})
+    return {"events": events, "consumed_len": parser.consumed_len}
+
+
+@app.post("/api/command/stream-demo")
+async def stream_demo(req: StreamSimulateRequest) -> dict[str, Any]:
+    """
+    Simulates real-time word-by-word ASR streaming so you can watch
+    'deploy valkyrie in the middle' execute BEFORE 'and then defend right' finishes!
+    """
+    words = req.text.split()
+    all_events: list[dict[str, Any]] = []
+    parser.reset_utterance()
+    for i in range(1, len(words) + 1):
+        partial = " ".join(words[:i])
+        is_final = i == len(words)
+        evs = process_transcript_text(partial, is_final=is_final, asr_ms=85.0)
+        all_events.extend(evs)
+        await broadcast({"type": "transcript", "transcript": dict(live_transcript_state), "events": evs})
+        if not is_final:
+            await asyncio.sleep(req.step_delay_ms / 1000.0)
+    return {"events": all_events}
+
+
+@app.post("/api/voice/arm")
+def toggle_voice(req: VoiceToggleRequest) -> dict[str, Any]:
+    voice_engine.set_armed(req.armed)
+    return {"armed": voice_engine.armed, "error": voice_engine.last_error}
+
+
+@app.post("/api/mode")
+def set_mode(req: ModeRequest) -> dict[str, Any]:
+    if req.mode in ("simulation", "scrcpy_adb"):
+        vision_engine.mode = req.mode
+    return {"mode": vision_engine.mode}
+
+
+@app.post("/api/threat/inject")
+def inject_threat(req: ThreatRequest) -> dict[str, Any]:
+    sig = vision_engine.inject_threat(req.lane, req.intensity)
+    return sig.model_dump()
+
+
+@app.post("/api/scrcpy/launch")
+def launch_scrcpy() -> dict[str, Any]:
+    dev = adb_driver.check_device()
+    ok = adb_driver.launch_scrcpy() if dev else False
+    return {"launched": ok, "device": dev, "scrcpy_found": adb_driver.scrcpy_path is not None}
+
+
+@app.post("/api/calibration")
+def update_calibration(cfg: CalibrationConfig) -> dict[str, Any]:
+    vision_engine.calibration = cfg
+    save_calibration(cfg)
+    return {"saved": True, "calibration": cfg.model_dump()}
+
+
+@app.post("/api/coach/report")
+def coach_report() -> dict[str, Any]:
+    return generate_coach_report(queue_manager.history)
 
 
 @app.websocket("/ws/events")
 async def events_ws(websocket: WebSocket) -> None:
     await websocket.accept()
-    await websocket.send_json({"type": "connected", "message": "HUD WebSocket connected"})
+    ws_clients.add(websocket)
     try:
+        state, _ = vision_engine.step_and_read(
+            adb_connected=adb_driver.connected_device is not None,
+            adb_device=adb_driver.connected_device,
+        )
+        await websocket.send_json(
+            {
+                "type": "init",
+                "state": state.model_dump(),
+                "history": [e.model_dump() for e in queue_manager.history[-25:]],
+            }
+        )
         while True:
-            data = await websocket.receive_json()
-            await websocket.send_json({"type": "echo", "payload": data})
+            await websocket.receive_text()
     except WebSocketDisconnect:
-        pass
+        ws_clients.discard(websocket)
