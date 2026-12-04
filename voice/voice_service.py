@@ -1,10 +1,17 @@
 """Voice worker: microphone -> Vosk -> parser -> CommandQueue.
 
-Contract (core/schemas.py, controller/command_queue.py):
-  - every recognized command is sent with commands.submit(Command(card, location,
-    timestamp=time.monotonic() of the audio chunk that completed it, confidence))
-  - "cancel" / "stop" / "pause" call commands.pause() (clears pending commands),
-    "resume" calls commands.resume()
+Contract (core/schemas.py, controller/command_queue.py, Lexi brief):
+  - every recognized instruction is sent once, in spoken order, with
+    commands.submit(Command(card, location, timestamp=speech_end_s, confidence))
+    where speech_end_s = time.monotonic() of the audio chunk that completed it
+  - "pause" / "cancel" / "stop" call commands.pause() (clears pending plays) before
+    anything else in that utterance; "resume" calls commands.resume()
+  - on_event(dict) publishes JSON-ready events for the dashboard / overlay:
+      {"type":"transcript","text":..,"final":bool,"t_s":..}
+      {"type":"command","id":"b1-1","batch":"b1","order":1,"card":..,"location":..,
+       "speech_end_s":..,"confidence":..,"accepted":bool}
+      {"type":"control","action":"pause"|"resume","t_s":..}
+      {"type":"rejected","batch":..,"text":..,"reason":..,"t_s":..}
 
 Run standalone to test with your mic:
     python -m voice.voice_service
@@ -15,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import itertools
 import threading
 import time
 from pathlib import Path
@@ -35,6 +43,7 @@ DEFAULT_MODEL = ROOT / "models" / "vosk"
 TranscriptCb = Callable[[str, bool, float], None]   # text, is_final, monotonic timestamp
 ControlCb = Callable[[str], None]                    # "pause" | "resume"
 MetricCb = Callable[[str, float], None]              # stage name, milliseconds
+EventCb = Callable[[dict], None]                     # JSON-ready event
 
 
 class CommandSink(Protocol):
@@ -57,6 +66,7 @@ class VoiceService(threading.Thread):
                  on_transcript: TranscriptCb | None = None,
                  on_control: ControlCb | None = None,
                  on_metric: MetricCb | None = None,
+                 on_event: EventCb | None = None,
                  model_path: str | Path = DEFAULT_MODEL,
                  device: int | str | None = None) -> None:
         super().__init__(name="VoiceService", daemon=True)
@@ -65,10 +75,18 @@ class VoiceService(threading.Thread):
         self.on_transcript = on_transcript or (lambda *a: None)
         self.on_control = on_control or self._default_control
         self.on_metric = on_metric or (lambda *a: None)
+        self.on_event = on_event or (lambda *a: None)
+        self._batches = itertools.count(1)
         self.model_path = model_path
         self.device = device
         self.error: Exception | None = None      # set if startup failed
         self.ready = threading.Event()
+
+    def _emit(self, event: dict) -> None:
+        try:
+            self.on_event(event)
+        except Exception:                      # a slow/broken viewer never stalls voice
+            log.exception("on_event failed")
 
     def _default_control(self, action: str) -> None:
         if action == "pause":
@@ -92,6 +110,7 @@ class VoiceService(threading.Thread):
         self.ready.set()
         log.info("Voice service listening")
         utterance_start: float | None = None
+        batch, order = None, 0
         with mic:
             while not self.stop_event.is_set():
                 item = mic.read(timeout=0.2)
@@ -107,25 +126,40 @@ class VoiceService(threading.Thread):
 
                 if result.text and utterance_start is None:
                     utterance_start = captured_at
+                    batch, order = f"b{next(self._batches)}", 0
                 self.on_transcript(result.text, result.is_final, captured_at)
+                if result.text or result.is_final:
+                    self._emit({"type": "transcript", "text": result.text,
+                                "final": result.is_final, "t_s": captured_at})
 
                 t1 = time.perf_counter()
                 parsed = parser.parse(result.text, result.is_final,
                                       timestamp=captured_at, confidence=result.confidence)
                 self.on_metric("parse_ms", (time.perf_counter() - t1) * 1000)
 
-                if parsed.control:
+                if parsed.control:                       # priority over queued plays
                     self.on_control(parsed.control)
+                    self._emit({"type": "control", "action": parsed.control,
+                                "t_s": captured_at})
                 for cmd in parsed.commands:
-                    if not self.commands.submit(cmd):
+                    order += 1
+                    accepted = self.commands.submit(cmd)
+                    if not accepted:
                         log.info("Queue rejected %s (paused, full or duplicate)", cmd)
+                    self._emit({"type": "command", "id": f"{batch}-{order}", "batch": batch,
+                                "order": order, "card": cmd.card, "location": cmd.location,
+                                "speech_end_s": cmd.timestamp, "confidence": cmd.confidence,
+                                "accepted": accepted})
                     if utterance_start is not None:
                         self.on_metric("speech_to_command_ms",
                                        (cmd.timestamp - utterance_start) * 1000)
+                for rej in parsed.rejected:
+                    self._emit({"type": "rejected", "batch": batch, "text": rej.text,
+                                "reason": rej.reason, "t_s": captured_at})
 
                 if result.is_final:
                     parser.reset()
-                    utterance_start = None
+                    utterance_start, batch, order = None, None, 0
         log.info("Voice service stopped")
 
 
@@ -160,12 +194,13 @@ def _main() -> None:
         commands, stop, model_path=args.model, device=device,
         on_transcript=lambda t, f, ts: print(f"{'FINAL ' if f else '  ... '}{t}"),
         on_metric=lambda n, ms: n == "speech_to_command_ms" and print(f"  [{n}: {ms:.0f} ms]"),
+        on_event=lambda e: e["type"] == "rejected" and print(f"  !! rejected '{e['text']}': {e['reason']}"),
     )
     svc.start()
     svc.ready.wait()
     if svc.error:
         return
-    print("Speak commands, e.g. 'valkyrie middle then fireball right bridge'. Ctrl+C to quit.")
+    print("Speak commands, e.g. 'valk middle then fireball right bridge'. Ctrl+C to quit.")
     try:
         while True:
             try:

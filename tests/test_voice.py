@@ -162,11 +162,13 @@ def _run_service(monkeypatch, script):
 
     monkeypatch.setattr(voice_service, "Microphone", _FakeMic)
     monkeypatch.setattr(voice_service, "Recognizer", FakeRec)
-    queue, transcripts = CommandQueue(), []
+    queue, transcripts, events = CommandQueue(), [], []
     svc = voice_service.VoiceService(queue, stop,
-                                     on_transcript=lambda t, f, ts: transcripts.append((t, f)))
+                                     on_transcript=lambda t, f, ts: transcripts.append((t, f)),
+                                     on_event=events.append)
     svc.start()
     svc.join(timeout=2)
+    _run_service.events = events
     return queue, transcripts
 
 
@@ -213,8 +215,155 @@ def test_publish_mock_commands():
                                                    ("fireball", "right_bridge")]
 
 
-@pytest.mark.parametrize("text", [
-    "valk middle", "hog left", "musk right back", "log right", "mini right bridge",
-    "fire right bridge", "skellies middle", "musket left", "arrow left tower"])
-def test_nicknames_rejected(parser, text):
-    assert final(parser, text) == []
+@pytest.mark.parametrize("text, expected", [
+    ("valk middle", [("valkyrie", "middle")]),
+    ("valk mid", [("valkyrie", "middle")]),
+    ("hog left", [("hog_rider", "left_bridge")]),
+    ("musk right back", [("musketeer", "right_back")]),
+    ("log right", [("the_log", "right_bridge")]),
+    ("mini right bridge", [("mini_pekka", "right_bridge")]),
+    ("skellies middle", [("skeletons", "middle")]),
+    ("walk middle", [("valkyrie", "middle")]),                 # accent slip
+    ("hug left", [("hog_rider", "left_bridge")]),              # accent slip
+    ("Valk middle, then Fireball right bridge",
+     [("valkyrie", "middle"), ("fireball", "right_bridge")]),  # brief's example
+])
+def test_nicknames_and_slips(parser, text, expected):
+    assert final(parser, text) == expected
+
+
+# ---- Lexi brief: order, ambiguity, silence, chatter, repeats, pause priority ----
+
+def test_order_preserved_across_three_clauses(parser):
+    got = final(parser, "zap left tower then hog right then knight behind king")
+    assert got == [("zap", "left_tower"), ("hog_rider", "right_bridge"), ("knight", "behind_king")]
+
+
+@pytest.mark.parametrize("text, reason", [
+    ("valk hog middle", "ambiguous card"),
+    ("valkyrie middle left", "ambiguous location"),
+    ("fireball", "no location"),
+    ("right bridge", "no card"),
+])
+def test_ambiguous_or_incomplete_rejected(parser, text, reason):
+    parser.reset()
+    r = parser.parse(text, is_final=True)
+    assert r.commands == []
+    assert [x.reason for x in r.rejected] == [reason]
+
+
+def test_ambiguity_rejection_does_not_block_other_clauses(parser):
+    parser.reset()
+    r = parser.parse("valk hog middle then fireball right bridge", is_final=True)
+    assert [(c.card, c.location) for c in r.commands] == [("fireball", "right_bridge")]
+    assert [x.reason for x in r.rejected] == ["ambiguous card"]
+
+
+def test_partial_ambiguity_waits_instead_of_rejecting(parser):
+    r = parser.parse("valk hog", is_final=False)
+    assert r.commands == [] and r.rejected == []
+
+
+@pytest.mark.parametrize("text", ["", "   ", "[unk]", "uh um", "bro pass the charger"])
+def test_silence_and_chatter_produce_nothing(parser, text):
+    parser.reset()
+    r = parser.parse(text, is_final=True)
+    assert r.commands == [] and r.control is None
+
+
+def test_stutter_repeated_word_is_one_command(parser):
+    assert final(parser, "valk valk middle") == [("valkyrie", "middle")]
+    assert final(parser, "hog hog rider left") == [("hog_rider", "left_bridge")]
+
+
+def test_repeated_instruction_is_two_commands_in_order(parser):
+    assert final(parser, "skellies middle then skellies middle") == [
+        ("skeletons", "middle"), ("skeletons", "middle")]
+
+
+def test_pause_has_priority_over_plays_in_same_utterance(parser):
+    parser.reset()
+    r = parser.parse("valk middle cancel", is_final=True)
+    assert r.control == "pause" and r.commands == []
+
+
+def test_fuzzy_near_tie_is_not_guessed():
+    from voice.parser import CommandParser
+    p = CommandParser({"valkyrie": "valkyrie", "valkyria": "other_card"},
+                      {"middle": "middle"})
+    assert p.normalize("valkyri") == ["valkyri"]                # equally close to both
+
+
+def test_make_command_fills_future_schema_fields(monkeypatch):
+    from dataclasses import dataclass
+    from voice import parser as parser_mod
+
+    @dataclass(frozen=True)
+    class FutureCommand:
+        card: str
+        location: str
+        timestamp: float
+        confidence: float | None = None
+        id: str | None = None
+        batch: str | None = None
+        order: int | None = None
+
+    monkeypatch.setattr(parser_mod, "Command", FutureCommand)
+    monkeypatch.setattr(parser_mod, "_COMMAND_FIELDS", {"card", "location", "timestamp",
+                                                         "confidence", "id", "batch", "order"})
+    cmd = parser_mod.make_command("valkyrie", "middle", 1.0, 0.9, id="b1-1", batch="b1",
+                                  order=1, speech_end_s=1.0)
+    assert (cmd.id, cmd.batch, cmd.order) == ("b1-1", "b1", 1)
+
+
+def test_make_command_with_current_schema_ignores_extra_metadata():
+    from voice.parser import make_command
+    cmd = make_command("valkyrie", "middle", 1.0, None, id="b1-1", batch="b1", order=1)
+    assert (cmd.card, cmd.location, cmd.timestamp) == ("valkyrie", "middle", 1.0)
+
+
+def test_service_events_for_dashboard(monkeypatch):
+    from voice.recognizer import RecognitionResult
+    script = [RecognitionResult("valk middle", False),
+              RecognitionResult("valk middle then fireball right bridge", True, 0.9),
+              RecognitionResult("hog hog", True, 0.8),
+              RecognitionResult("pause", True)]
+    _run_service(monkeypatch, script)
+    events = _run_service.events
+    cmds = [e for e in events if e["type"] == "command"]
+    assert [(e["id"], e["batch"], e["order"], e["card"]) for e in cmds] == [
+        ("b1-1", "b1", 1, "valkyrie"), ("b1-2", "b1", 2, "fireball")]
+    assert all(e["accepted"] for e in cmds)
+    assert cmds[0]["speech_end_s"] < cmds[1]["speech_end_s"]
+    assert any(e["type"] == "transcript" and not e["final"] for e in events)   # partials shown
+    rej = [e for e in events if e["type"] == "rejected"]
+    assert rej[0]["batch"] == "b2" and rej[0]["reason"] == "no location"
+    assert events[-1]["type"] == "control" and events[-1]["action"] == "pause"
+
+
+def test_broken_event_viewer_never_stalls_voice(monkeypatch):
+    import threading
+    from controller.command_queue import CommandQueue
+    from voice import voice_service
+    from voice.recognizer import RecognitionResult
+
+    stop = threading.Event()
+    script = iter([RecognitionResult("knight middle", True, 0.9)])
+
+    class FakeRec:
+        def __init__(self, *a, **kw): pass
+        def feed(self, chunk):
+            r = next(script, None)
+            if r is None:
+                stop.set()
+            return r
+
+    def boom(event):
+        raise RuntimeError("viewer crashed")
+
+    monkeypatch.setattr(voice_service, "Microphone", _FakeMic)
+    monkeypatch.setattr(voice_service, "Recognizer", FakeRec)
+    q = CommandQueue()
+    svc = voice_service.VoiceService(q, stop, on_event=boom)
+    svc.start(); svc.join(timeout=2)
+    assert [(c.card, c.location) for c in _drain(q)] == [("knight", "middle")]

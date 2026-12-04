@@ -1,33 +1,34 @@
-# Supported Voice Commands
+# Voice: supported commands and contract (Member 1)
 
 Voice converts spoken phrases into `Command` dataclasses; the controller never parses text.
 
 Pattern: `<card> <location>` in any order, with optional filler words
-(drop, play, put, the, in, on, at, ...). Chain commands with `then` / `and` / `next`.
+(drop, play, put, the, in, on, at, please, ...). Chain instructions with
+`then` / `and` / `next`; order is preserved.
 
-Example: "Drop Valkyrie in the middle, then Fireball the right bridge"
--> `valkyrie @ middle`, `fireball @ right_bridge`
+Example: "Valk middle, then Fireball right bridge"
+-> `valkyrie @ middle` (order 1), `fireball @ right_bridge` (order 2)
 
-## Cards (data/card_aliases.json, flat `{"phrase": "card_id"}`) — full names only
-
-Nicknames ("valk", "hog", "musk", "log", "mini") are NOT accepted.
+## Cards (data/card_aliases.json, flat `{"phrase": "card_id"}`)
 
 | Card id | Say |
 |---|---|
-| valkyrie | valkyrie |
-| fireball | fireball |
-| hog_rider | hog rider |
-| musketeer | musketeer |
+| valkyrie | valkyrie, valk |
+| fireball | fireball, fire ball |
+| hog_rider | hog rider, hog |
+| musketeer | musketeer, musk, musket |
 | knight | knight |
 | arrows | arrows |
-| skeletons | skeletons |
+| skeletons | skeletons, skellies |
 | giant | giant |
-| the_log | the log |
-| mini_pekka | mini pekka |
+| the_log | the log, log |
+| mini_pekka | mini pekka, mini |
 | zap | zap |
 | minions | minions |
 
-## Locations (data/location_aliases.json, flat `{"phrase": "location_id"}`) — controller maps these ids to coordinates
+Edit this file to match the team's final eight-card deck.
+
+## Locations (data/location_aliases.json) — controller maps these ids to positions
 
 | Location id | Say |
 |---|---|
@@ -40,31 +41,76 @@ Nicknames ("valk", "hog", "musk", "log", "mini") are NOT accepted.
 | left_tower | left tower, enemy left tower, left princess |
 | right_tower | right tower, enemy right tower, right princess |
 
-## Control words (not Commands)
+## Control words (not Commands, highest priority)
 
 | Say | Action |
 |---|---|
-| cancel, stop, pause | calls `CommandQueue.pause()`: clears pending commands, rejects new ones |
-| resume | calls `CommandQueue.resume()` |
+| pause, cancel, stop | `CommandQueue.pause()`: clears pending plays, rejects new ones. Any play in the same utterance is dropped. |
+| resume | `CommandQueue.resume()` |
 
-## Behaviour notes
+## Behaviour
 
-- Commands fire on partial speech as soon as card + location are certain.
-  "valkyrie left" waits, because it could still become "left back".
-- Each command fires once per utterance (no duplicates from partial + final results).
-- Close mis-recognitions of a full name are corrected ("valkyre" -> valkyrie,
-  "valkyries" -> valkyrie), but short words are never fuzzed, so nicknames don't sneak in.
+- **Commit once:** each instruction is submitted once, as soon as its card and
+  location are certain on partial speech. "valk left" waits, because it could
+  still become "left back". Final results never resubmit it.
+- **Ambiguity is rejected, not guessed:** two different cards ("valk hog middle")
+  or two locations ("valk middle left") in one clause -> `rejected` event, other
+  clauses in the sentence still play.
+- **Conservative fuzzy matching:** only words of 6+ letters, similarity >= 85, and
+  no correction when two different words are nearly as close. Common accent slips
+  are mapped explicitly ("walk" -> valk, "hug" -> hog, "night" -> knight).
+- **Silence / chatter:** empty or `[unk]` results and sentences without a card and
+  location produce no commands.
+- **Repeats:** a stutter ("valk valk middle") is one command; a repeated instruction
+  ("skellies middle then skellies middle") is two.
 
-## Output contract (core/schemas.py, controller/command_queue.py)
+## Output contract
 
-Each recognized command is sent individually with `CommandQueue.submit()`:
+### Command queue (core/schemas.py, controller/command_queue.py — unchanged)
 
-```python
-Command(card="valkyrie", location="middle", timestamp=<monotonic>, confidence=0.93)
+Each instruction: `CommandQueue.submit(Command(card, location, timestamp, confidence))`
+
+- `timestamp` = `speech_end_s` = `time.monotonic()` of the audio chunk that completed
+  the instruction (includes Vosk's endpoint delay when it fires on a final result).
+- `confidence` = Vosk average word confidence on final results, `None` on partials.
+- Queue order = spoken order.
+
+### Events for dashboard / overlay (`VoiceService(on_event=...)`)
+
+```json
+{"type":"transcript","text":"valk middle","final":false,"t_s":100.0}
+{"type":"command","id":"b1-1","batch":"b1","order":1,"card":"valkyrie","location":"middle","speech_end_s":100.0,"confidence":null,"accepted":true}
+{"type":"command","id":"b1-2","batch":"b1","order":2,"card":"fireball","location":"right_bridge","speech_end_s":100.4,"confidence":0.91,"accepted":true}
+{"type":"rejected","batch":"b2","text":"valk hog middle","reason":"ambiguous card","t_s":103.2}
+{"type":"control","action":"pause","t_s":105.0}
 ```
 
-- `timestamp` = `time.monotonic()` when the audio chunk that completed the command was
-  captured, so controller latency covers recognition + parsing + execution.
-- `confidence` = Vosk's average word confidence on final results, `None` on partials.
-- Each command is submitted once per utterance; partial results never resubmit it.
-- `voice.voice_service.publish_mock_commands(queue)` is kept for `main.py`'s mock run.
+`accepted` is false when the queue refused it (paused, full or duplicate).
+A failing event consumer is logged and never stalls the voice worker.
+
+### Proposed schema extension (needs Member 3's agreement)
+
+The brief's result messages reference a command `id`. To link controller results
+back to voice commands, add optional fields to `Command` in `core/schemas.py`:
+
+```python
+id: str | None = None      # "b1-2"
+batch: str | None = None   # utterance id, "b1"
+order: int | None = None   # 1-based position in the utterance
+```
+
+`voice.parser.make_command` already fills any of these fields the schema defines,
+so no voice change is needed once they are added.
+
+## Testing
+
+```
+python -m pytest tests/test_voice.py tests/test_voice_recorded.py -q --noconftest
+python -m voice.voice_service                       # live microphone test
+python scripts/record_voice_sample.py valk_mid_fireball_right --expect valkyrie:middle fireball:right_bridge
+python scripts/replay_voice.py tests/fixtures/voice/valk_mid_fireball_right.wav
+```
+
+`tests/test_voice_recorded.py` replays every `tests/fixtures/voice/*.wav` against its
+`.json` expectations; it is skipped until the Vosk model is in `models/vosk/`.
+Record samples with different speakers/accents and with game audio playing.

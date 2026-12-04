@@ -56,15 +56,19 @@ class Recognizer:
         """Result when the transcript changed or an utterance ended, else None."""
         if self._rec.AcceptWaveform(chunk):
             res = json.loads(self._rec.Result())
-            words = [w for w in res.get("result", []) if w.get("word") != "[unk]"]
-            conf = sum(w["conf"] for w in words) / len(words) if words else None
             self._last_partial = ""
-            return RecognitionResult(_clean(res.get("text", "")), True, conf)
+            return RecognitionResult(_clean(res.get("text", "")), True, _confidence(res))
         partial = _clean(json.loads(self._rec.PartialResult()).get("partial", ""))
         if partial and partial != self._last_partial:
             self._last_partial = partial
             return RecognitionResult(partial, False)
         return None
+
+    def flush(self) -> RecognitionResult:
+        """Final result for whatever audio is buffered (end of a recording)."""
+        res = json.loads(self._rec.FinalResult())
+        self._last_partial = ""
+        return RecognitionResult(_clean(res.get("text", "")), True, _confidence(res))
 
     def reset(self) -> None:
         self._rec.Reset()
@@ -73,3 +77,21 @@ class Recognizer:
 
 def _clean(text: str) -> str:
     return " ".join(w for w in text.split() if w != "[unk]")
+
+
+def _confidence(res: dict) -> float | None:
+    words = [w for w in res.get("result", []) if w.get("word") != "[unk]"]
+    return sum(w["conf"] for w in words) / len(words) if words else None
+
+
+def wav_chunks(path: str | Path, chunk_ms: int = 50):
+    """Yield (chunk_bytes, audio_time_s) from a 16 kHz mono 16-bit WAV file."""
+    import wave
+    with wave.open(str(path), "rb") as w:
+        if (w.getnchannels(), w.getsampwidth(), w.getframerate()) != (1, 2, 16000):
+            raise ValueError(f"{path}: need 16 kHz mono 16-bit PCM WAV")
+        frames = int(16000 * chunk_ms / 1000)
+        t = 0.0
+        while data := w.readframes(frames):
+            t += len(data) / 2 / 16000
+            yield data, t
