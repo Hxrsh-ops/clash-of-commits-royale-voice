@@ -71,6 +71,42 @@ CARDS: list[CardInfo] = [
     CardInfo("Tombstone", 3, ("building", "anti_hog", "swarm"), ("tomb",), 86, False),
 ]
 
+# Auto-ingest all 120 official cards from knowledge/raw/cards.json so every card in the game is recognized!
+def _load_full_catalog() -> None:
+    import json
+    from pathlib import Path
+
+    raw_path = Path(__file__).resolve().parent.parent.parent / "knowledge" / "raw" / "cards.json"
+    if not raw_path.exists():
+        return
+    existing = {c.name.lower() for c in CARDS}
+    try:
+        items = json.loads(raw_path.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    for item in items:
+        name = item.get("name", "").strip()
+        if not name or name.lower() in existing:
+            continue
+        ctype = item.get("type", "Troop").lower()
+        roles = (ctype,)
+        desc = item.get("description", "").lower()
+        targets_air = "air" in desc or ctype == "spell"
+        CARDS.append(
+            CardInfo(
+                name=name,
+                cost=int(item.get("elixir", 3)),
+                roles=roles,
+                aliases=(item.get("key", "").replace("-", " "),),
+                default_defense_priority=55 if ctype != "spell" else 65,
+                targets_air=targets_air,
+            )
+        )
+        existing.add(name.lower())
+
+
+_load_full_catalog()
+
 CARD_MAP: dict[str, CardInfo] = {c.name: c for c in CARDS}
 
 ALIAS_TO_CARD: dict[str, str] = {}
