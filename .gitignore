@@ -5,6 +5,7 @@ __pycache__/
 *.pyo
 node_modules/
 dist/
+models/
 .env
 frontend/.env
 *.log
@@ -15,11 +16,3 @@ temp/
 .pytest_cache/
 .DS_Store
 Thumbs.db
-models/**
-!models/**/
-!models/**/.gitkeep
-logs/**
-!logs/.gitkeep
-.ruff_cache/
-.coverage
-htmlcov/

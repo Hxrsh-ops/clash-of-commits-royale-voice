@@ -1,0 +1,85 @@
+{
+  "player_name": "Loadout",
+  "trophies": null,
+  "gold": 1478,
+  "gems": 1692,
+  "screen_type": "deck",
+  "ocr_tokens": [
+    "1478",
+    "80290+",
+    "1692+",
+    "5",
+    "Loadout",
+    "CollectioN",
+    "RoYale KiNg",
+    "Level 2",
+    "5/6",
+    "RuleRs",
+    "FouNd:3/11",
+    "Level2",
+    "Level1",
+    "5/6",
+    "1/5",
+    "Not found",
+    "Not found",
+    "CollectioN"
+  ],
+  "detected_deck": [
+    {
+      "slot": 1,
+      "name": "Super Ice Golem",
+      "confidence": 0.13,
+      "elixir": 4,
+      "type": "Troop"
+    },
+    {
+      "slot": 2,
+      "name": "Arrows",
+      "confidence": 0.36,
+      "elixir": 3,
+      "type": "Spell"
+    },
+    {
+      "slot": 3,
+      "name": "Giant Snowball",
+      "confidence": 0.31,
+      "elixir": 2,
+      "type": "Spell"
+    },
+    {
+      "slot": 4,
+      "name": "Super Lava Hound",
+      "confidence": 0.05,
+      "elixir": 8,
+      "type": "Troop"
+    },
+    {
+      "slot": 5,
+      "name": "Flying Machine",
+      "confidence": 0.13,
+      "elixir": 4,
+      "type": "Troop"
+    },
+    {
+      "slot": 6,
+      "name": "Executioner",
+      "confidence": 0.13,
+      "elixir": 5,
+      "type": "Troop"
+    },
+    {
+      "slot": 7,
+      "name": "Royal Giant",
+      "confidence": 0.29,
+      "elixir": 6,
+      "type": "Troop"
+    },
+    {
+      "slot": 8,
+      "name": "Mega Minion",
+      "confidence": 0.12,
+      "elixir": 3,
+      "type": "Troop"
+    }
+  ]
+}
