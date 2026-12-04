@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LEXI · Voice-to-Action Clash Royale Controller</title>
+<meta name="description" content="LEXI: offline voice-to-action controller for Clash Royale (PS-AI-01).">
+<style>
+  :root { --bg:#0b101b; --panel:#131a2a; --line:#24304a; --text:#e8ecf4; --muted:#9aa6bd;
+          --accent:#f5b83d; --accent2:#5ab0ff; --ok:#4cd39a; --warn:#f0a35e; }
+  * { box-sizing:border-box }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif }
+  main { max-width:62rem; margin:0 auto; padding:3rem 1.25rem 4rem }
+  h1 { font-size:clamp(2rem,5vw,3.2rem); line-height:1.1; margin:.2rem 0 .8rem; letter-spacing:-.02em }
+  h2 { margin:3rem 0 1rem; font-size:1.35rem }
+  .tag { color:var(--accent); font-weight:600; letter-spacing:.08em; text-transform:uppercase; font-size:.8rem }
+  .lead { color:var(--muted); font-size:1.15rem; max-width:46rem }
+  .say { display:inline-block; background:var(--panel); border:1px solid var(--line); border-radius:999px;
+         padding:.35rem .9rem; margin:.25rem .35rem .25rem 0; font-weight:500 }
+  .say b { color:var(--accent) }
+  .btns a { display:inline-block; margin:1.4rem .6rem 0 0; padding:.7rem 1.1rem; border-radius:.6rem;
+            text-decoration:none; font-weight:600 }
+  .primary { background:var(--accent); color:#1b1300 }
+  .ghost { border:1px solid var(--line); color:var(--text) }
+  .grid { display:grid; gap:1rem; grid-template-columns:repeat(auto-fit,minmax(15rem,1fr)) }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:.9rem; padding:1.1rem 1.2rem }
+  .card h3 { margin:0 0 .4rem; font-size:1.05rem }
+  .card p { margin:0; color:var(--muted) }
+  .flow { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem }
+  .node { background:var(--panel); border:1px solid var(--line); border-radius:.6rem; padding:.55rem .8rem;
+          font-size:.92rem }
+  .node small { display:block; color:var(--muted); font-size:.78rem }
+  .arrow { color:var(--accent2); font-weight:700 }
+  pre { background:#070b13; border:1px solid var(--line); border-radius:.7rem; padding:1rem 1.1rem;
+        overflow-x:auto; font:14px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace; color:#d7e2ff }
+  table { width:100%; border-collapse:collapse; font-size:.95rem }
+  th, td { text-align:left; padding:.6rem .7rem; border-bottom:1px solid var(--line); vertical-align:top }
+  th { color:var(--muted); font-weight:600 }
+  .ok { color:var(--ok) } .wip { color:var(--warn) }
+  code { background:#0f1626; padding:.1rem .35rem; border-radius:.3rem; font-size:.9em }
+  footer { margin-top:3.5rem; color:var(--muted); font-size:.9rem; border-top:1px solid var(--line); padding-top:1.2rem }
+  a { color:var(--accent2) }
+</style>
+</head>
+<body>
+<main>
+  <div class="tag">Clash of Commits · PS-AI-01</div>
+  <h1>LEXI — play Clash Royale with your voice</h1>
+  <p class="lead">An offline voice-to-action controller. Speak a callout, LEXI recognises it on the laptop,
+    checks it against your live hand and elixir, and plays it on the phone — no cloud, no hands.</p>
+  <div>
+    <span class="say">“<b>Valk middle</b>, then <b>Fireball right bridge</b>”</span>
+    <span class="say">“<b>Hog left</b> and <b>zap right tower</b>”</span>
+    <span class="say">“<b>Deck two</b>”</span>
+    <span class="say">“<b>Training camp</b>”</span>
+    <span class="say">“<b>Pause</b>”</span>
+  </div>
+  <div class="btns">
+    <a class="primary" href="https://github.com/adheepsatish/LEXI">View source on GitHub</a>
+    <a class="ghost" href="https://github.com/adheepsatish/LEXI/blob/main/docs/supported_commands.md">All voice commands</a>
+  </div>
+
+  <h2>Why</h2>
+  <div class="grid">
+    <div class="card"><h3>Accessibility</h3><p>Real-time strategy games need split-second taps. LEXI makes them playable hands-free.</p></div>
+    <div class="card"><h3>Speed</h3><p>Cloud assistants are too slow for live matches. LEXI recognises speech locally and fires each command the moment it is complete.</p></div>
+    <div class="card"><h3>Game-aware</h3><p>It knows cards, lanes, bridges and elixir, and refuses moves your hand or elixir can't support.</p></div>
+  </div>
+
+  <h2>How it works</h2>
+  <div class="flow">
+    <div class="node">Microphone<small>sounddevice</small></div><span class="arrow">→</span>
+    <div class="node">Vosk<small>offline, game-word grammar</small></div><span class="arrow">→</span>
+    <div class="node">Command dictionary<small>CARD AREA · UI · UI NUMBER</small></div><span class="arrow">→</span>
+    <div class="node">Command queue<small>ordered, pausable</small></div><span class="arrow">→</span>
+    <div class="node">Controller<small>validates hand &amp; elixir</small></div><span class="arrow">→</span>
+    <div class="node">Input adapter<small>mock or ADB</small></div><span class="arrow">→</span>
+    <div class="node">Android phone<small>scrcpy mirror</small></div>
+  </div>
+  <p style="color:var(--muted)">Vision reads the mirrored screen into the latest game state; the controller re-checks it before every action and verifies the result. A FastAPI + WebSocket dashboard shows transcripts, actions, outcomes and latency.</p>
+
+  <h2>What you can say</h2>
+  <div class="grid">
+    <div class="card"><h3>Deploy</h3><p><code>card + area</code>, chained with “then / and”. Cards: valkyrie, fireball, hog rider, musketeer, the log, skeletons, ice spirit, cannon… Areas: middle, left/right bridge, left/right back, behind king, left/right tower.</p></div>
+    <div class="card"><h3>Navigate the game</h3><p>battle, training camp, shop, cards, clan, events, deck N, chest N, open chest, collect, upgrade, ok, play again, back, close, emote N, scroll …</p></div>
+    <div class="card"><h3>Stay in control</h3><p>“pause / cancel / stop” clears pending actions instantly. Sentences that don't match a command pattern are ignored, never guessed.</p></div>
+  </div>
+
+  <h2>Run it</h2>
+<pre>git clone https://github.com/adheepsatish/LEXI.git
+cd LEXI
+pip install -r requirements.txt
+python scripts/download_models.py     # offline speech model, ~40 MB, one time
+python main.py --dashboard            # open http://127.0.0.1:8000</pre>
+  <p style="color:var(--muted)">Type a command or click <b>Enable microphone</b> and speak. Tests: <code>python -m pytest tests -q</code>.</p>
+
+  <h2>Status</h2>
+  <table>
+    <tr><th>Part</th><th>State</th></tr>
+    <tr><td>Offline voice, command dictionary, game UI commands</td><td class="ok">Working · tested</td></tr>
+    <tr><td>Controller: queue, hand/elixir validation, verification, pause</td><td class="ok">Working on simulated state</td></tr>
+    <tr><td>Dashboard and local API</td><td class="ok">Working</td></tr>
+    <tr><td>Vision from the live phone</td><td class="wip">In progress</td></tr>
+    <tr><td>ADB input for cards and menu buttons</td><td class="wip">Implemented · pending phone calibration</td></tr>
+  </table>
+
+  <footer>
+    LEXI runs on a laptop because it needs the microphone, the offline speech model and the phone over USB;
+    this page describes the project. Built for the Clash of Commits hackathon (PS-AI-01).
+    Automated input may carry account risk — use a test account.
+  </footer>
+</main>
+</body>
+</html>
