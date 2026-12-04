@@ -215,7 +215,7 @@ async def events(socket: WebSocket):
 
 
 dist = ROOT / "frontend" / "dist"
-if dist.is_dir():
+if dist.is_dir() and (dist.parent / "package.json").is_file():
     app.mount("/", StaticFiles(directory=dist, html=True))
 else:
     public = ROOT / "frontend" / "public"
