@@ -31,6 +31,6 @@ EOF
 echo "VITE_API_TARGET=http://${HUB_IP}:8000" > frontend/.env
 
 echo "[4/4] Installing frontend packages..."
-(cd frontend && npm install)
+if [ -f frontend/package.json ]; then (cd frontend && npm install); else echo "    No React frontend; the Lexi dashboard is served by python main.py --dashboard"; fi
 
 echo "Setup complete! Run tests with: .venv/bin/pytest -q"

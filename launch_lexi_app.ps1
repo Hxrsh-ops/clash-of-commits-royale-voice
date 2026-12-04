@@ -48,7 +48,9 @@ if ($scrcpyExe) {
 
 Write-Host "2. Starting interactive desktop LEXI Engine (:8000) & UI (:3000)..." -ForegroundColor Cyan
 Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd '$Root'; `$env:HTTP_PROXY=''; `$env:HTTPS_PROXY=''; `$env:ALL_PROXY=''; `$env:NO_PROXY='localhost,127.0.0.1'; & '$Root\.venv\Scripts\uvicorn.exe' backend.main:app --host 127.0.0.1 --port 8000 --reload --reload-dir backend"
-Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd '$Root\frontend'; `$env:HTTP_PROXY=''; `$env:HTTPS_PROXY=''; `$env:NO_PROXY='localhost,127.0.0.1'; npx vite --host 127.0.0.1 --port 3000 --strictPort"
+if (Test-Path "$Root\frontend\package.json") {
+    Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd '$Root\frontend'; `$env:HTTP_PROXY=''; `$env:HTTPS_PROXY=''; `$env:NO_PROXY='localhost,127.0.0.1'; npx vite --host 127.0.0.1 --port 3000 --strictPort"
+}
 
 for ($i = 0; $i -lt 30; $i++) {
     try {

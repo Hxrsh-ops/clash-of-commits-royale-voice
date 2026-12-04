@@ -38,8 +38,10 @@ NO_PROXY=localhost,127.0.0.1,$HubIP
 "VITE_API_TARGET=http://$HubIP`:8000" | Set-Content -Path "frontend\.env" -Encoding UTF8
 
 Write-Host "[4/4] Installing frontend packages..." -ForegroundColor Cyan
+if (Test-Path "frontend\package.json") {
 Push-Location frontend
 npm install
 Pop-Location
+} else { Write-Host "    No React frontend; the Lexi dashboard is served by python main.py --dashboard" }
 
 Write-Host "`nSetup complete! Run tests with: .\.venv\Scripts\pytest.exe -q" -ForegroundColor Green
