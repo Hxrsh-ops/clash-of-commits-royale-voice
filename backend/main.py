@@ -29,10 +29,9 @@ from backend.core.coach import generate_coach_report
 from backend.core.incremental_parser import IncrementalCommandParser
 from backend.core.knowledge_base import knowledge
 from backend.core.models import CalibrationConfig
-from backend.core.voice_stream import AlwaysOnVoiceEngine
+from backend.core.voice_stream import AlwaysOnVoiceEngine, list_input_devices
 from backend.modules.account_learner import (
     annotate_live_frame_b64,
-    annotate_live_frame_bytes,
     grab_scrcpy_or_adb_frame,
     load_learned_profile,
     scan_account_from_frame,
@@ -42,6 +41,7 @@ from backend.modules.calibrator import (
     detect_scrcpy_window,
     render_calibration_preview_b64,
 )
+from backend.modules.stream_grabber import LiveStreamGrabber
 from backend.modules.vision import VisionEngine, save_calibration
 from backend.services.adb_driver import AdbScrcpyDriver
 from backend.services.queue_manager import ElixirQueueManager
@@ -80,7 +80,12 @@ class WakeConfigRequest(BaseModel):
     require_wake_word: bool | None = None
 
 
+class MicDeviceRequest(BaseModel):
+    device_index: int | None = None
+
+
 vision_engine = VisionEngine()
+stream_grabber = LiveStreamGrabber()
 adb_driver = AdbScrcpyDriver()
 queue_manager = ElixirQueueManager(vision_engine, adb_driver)
 parser = IncrementalCommandParser()
@@ -116,6 +121,10 @@ def process_transcript_text(text: str, is_final: bool = True, asr_ms: float = 0.
     state, vision_ms = vision_engine.step_and_read(
         adb_connected=adb_driver.connected_device is not None,
         adb_device=adb_driver.connected_device,
+        latest_frame=stream_grabber.latest_frame,
+        screen_context=stream_grabber.screen_context,
+        stream_source=stream_grabber.source,
+        stream_fps=stream_grabber.fps,
     )
     events_out: list[dict[str, Any]] = []
     for cl in clauses:
@@ -153,17 +162,26 @@ async def _background_tick() -> None:
         await asyncio.sleep(0.08)
         adb_check_counter += 1
         if adb_check_counter % 25 == 0:
-            adb_driver.check_device()
+            dev = adb_driver.check_device()
+            stream_grabber.set_adb(adb_driver.adb_path, dev)
 
         state, vision_ms = vision_engine.step_and_read(
             adb_connected=adb_driver.connected_device is not None,
             adb_device=adb_driver.connected_device,
+            latest_frame=stream_grabber.latest_frame,
+            screen_context=stream_grabber.screen_context,
+            stream_source=stream_grabber.source,
+            stream_fps=stream_grabber.fps,
         )
         fired = queue_manager.tick_queue(state, vision_ms=vision_ms)
         if fired:
             state, _ = vision_engine.step_and_read(
                 adb_connected=adb_driver.connected_device is not None,
                 adb_device=adb_driver.connected_device,
+                latest_frame=stream_grabber.latest_frame,
+                screen_context=stream_grabber.screen_context,
+                stream_source=stream_grabber.source,
+                stream_fps=stream_grabber.fps,
             )
 
         await broadcast(
@@ -181,6 +199,8 @@ async def _background_tick() -> None:
                 "transcript": dict(live_transcript_state),
                 "voice": {
                     "armed": voice_engine.armed,
+                    "engine": voice_engine.engine_name,
+                    "device_index": voice_engine.device_index,
                     "model_loaded": voice_engine.model_loaded,
                     "ambient_rms": round(voice_engine.ambient_rms, 4),
                     "awake": parser.awake,
@@ -215,6 +235,8 @@ async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]
     event_loop = asyncio.get_running_loop()
     _ensure_ollama_running()
     dev = adb_driver.check_device()
+    stream_grabber.set_adb(adb_driver.adb_path, dev)
+    stream_grabber.start()
     if dev:
         vision_engine.mode = "scrcpy_adb"
         psize = adb_driver.get_phone_size()
@@ -225,6 +247,7 @@ async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]
         yield
     finally:
         task.cancel()
+        stream_grabber.stop()
         voice_engine.stop()
 
 
@@ -299,7 +322,18 @@ async def stream_demo(req: StreamSimulateRequest) -> dict[str, Any]:
 @app.post("/api/voice/arm")
 def toggle_voice(req: VoiceToggleRequest) -> dict[str, Any]:
     voice_engine.set_armed(req.armed)
-    return {"armed": voice_engine.armed, "error": voice_engine.last_error}
+    return {"armed": voice_engine.armed, "engine": voice_engine.engine_name, "error": voice_engine.last_error}
+
+
+@app.get("/api/voice/devices")
+def voice_devices() -> dict[str, Any]:
+    return {"devices": list_input_devices(), "selected": voice_engine.device_index}
+
+
+@app.post("/api/voice/device")
+def set_voice_device(req: MicDeviceRequest) -> dict[str, Any]:
+    voice_engine.set_device(req.device_index)
+    return {"selected": voice_engine.device_index, "armed": voice_engine.armed}
 
 
 @app.post("/api/mode")
@@ -430,24 +464,16 @@ def lexi_wake(req: WakeConfigRequest) -> dict[str, bool]:
 @app.get("/api/vision/stream.mjpg")
 async def vision_mjpeg_stream() -> StreamingResponse:
     async def frame_gen():
+        last_bytes = None
         while True:
-            dev = adb_driver.connected_device or adb_driver.check_device()
-            frame, source = await asyncio.to_thread(grab_scrcpy_or_adb_frame, adb_driver.adb_path, dev)
-            if frame is not None:
-                state, _ = vision_engine.step_and_read(adb_connected=dev is not None, adb_device=dev)
-                jpg = annotate_live_frame_bytes(
-                    frame,
-                    elixir=state.elixir,
-                    hand_slots=[s.model_dump() for s in state.hand],
-                    threat_lane=state.threat.lane,
-                    source=source,
+            jpg = stream_grabber.latest_jpeg
+            if jpg is not None and jpg is not last_bytes:
+                last_bytes = jpg
+                yield (
+                    b"--frame\r\n"
+                    b"Content-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n"
                 )
-                if jpg:
-                    yield (
-                        b"--frame\r\n"
-                        b"Content-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n"
-                    )
-            await asyncio.sleep(0.03 if source == "scrcpy_mss" else 0.12)
+            await asyncio.sleep(0.03)
 
     return StreamingResponse(frame_gen(), media_type="multipart/x-mixed-replace; boundary=frame")
 

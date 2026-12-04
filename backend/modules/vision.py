@@ -138,24 +138,30 @@ class VisionEngine:
             )
         return slots
 
-    def step_and_read(self, adb_connected: bool = False, adb_device: str | None = None) -> tuple[GameState, float]:
+    def step_and_read(
+        self,
+        adb_connected: bool = False,
+        adb_device: str | None = None,
+        latest_frame: np.ndarray | None = None,
+        screen_context: str = "home",
+        stream_source: str = "none",
+        stream_fps: float = 0.0,
+    ) -> tuple[GameState, float]:
         t0 = time.perf_counter()
         now = time.monotonic()
         dt = now - self._last_tick
         self._last_tick = now
         elapsed_match = int(now - self._match_start)
 
-        if self.mode == "scrcpy_adb":
-            try:
-                import mss
-                with mss.MSS() as sct:
-                    shot = sct.grab(sct.monitors[1])
-                    frame = np.array(shot)[:, :, :3]
-                self.elixir = self._read_elixir_hsv(frame)
-                self._threat = self._scan_threat_radar(frame)
-                hand_slots = self._match_hand_templates(frame)
-            except Exception:
+        if self.mode == "scrcpy_adb" and latest_frame is not None:
+            if screen_context == "battle":
+                self.elixir = self._read_elixir_hsv(latest_frame)
+                self._threat = self._scan_threat_radar(latest_frame)
+                hand_slots = self._match_hand_templates(latest_frame)
+            else:
                 hand_slots = self._build_sim_hand()
+        elif self.mode == "scrcpy_adb":
+            hand_slots = self._build_sim_hand()
         else:
             # Simulation mode: realistic Clash Royale elixir regen (1 elixir / 2.8s in 1x)
             if self.game_mode == "triple_elixir":
@@ -184,6 +190,9 @@ class VisionEngine:
         vision_ms = round((time.perf_counter() - t0) * 1000, 2)
         state = GameState(
             mode="scrcpy_adb" if self.mode == "scrcpy_adb" else "simulation",
+            screen_context=screen_context if self.mode == "scrcpy_adb" else "battle",  # type: ignore[arg-type]
+            stream_source=stream_source,
+            stream_fps=stream_fps,
             game_mode=self.game_mode,  # type: ignore[arg-type]
             match_active=True,
             elixir=self.elixir,

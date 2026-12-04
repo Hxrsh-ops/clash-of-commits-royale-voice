@@ -9,8 +9,10 @@ import {
   Mic,
   MicOff,
   Play,
+  Shield,
   Smartphone,
   Sparkles,
+  Swords,
   Tv,
   Volume2,
   VolumeX,
@@ -67,13 +69,15 @@ export default function App() {
   })
   const [voiceStatus, setVoiceStatus] = useState({
     armed: false,
+    engine: 'vosk_en_in',
+    device_index: null,
     awake: true,
     require_wake_word: false,
     ambient_rms: 0.008,
+    error: null,
   })
-
-  const [asrEngine, setAsrEngine] = useState('webspeech')
-  const [webSpeechOn, setWebSpeechOn] = useState(false)
+  const [micDevices, setMicDevices] = useState([])
+  const [selectedMic, setSelectedMic] = useState('')
   const [chimesEnabled, setChimesEnabled] = useState(true)
   const [manualText, setManualText] = useState('deploy valkyrie in the middle and then defend right')
   const [lexiProfile, setLexiProfile] = useState(null)
@@ -84,7 +88,6 @@ export default function App() {
   const [wsConnected, setWsConnected] = useState(false)
 
   const wsRef = useRef(null)
-  const recRef = useRef(null)
   const chimesRef = useRef(true)
 
   useEffect(() => {
@@ -137,6 +140,7 @@ export default function App() {
           } else if (data.type === 'tick') {
             setGameState(data.state)
             setQueue(data.queue || [])
+            if (data.transcript) setTranscript(data.transcript)
             if (data.voice) setVoiceStatus(data.voice)
             if (data.new_events?.length) {
               data.new_events.forEach((ev) => playChime(ev.status))
@@ -178,85 +182,34 @@ export default function App() {
         if (d.profile) setLexiProfile(d.profile)
       })
       .catch(() => {})
+
+    fetch('/api/voice/devices')
+      .then((r) => r.json())
+      .then((d) => {
+        if (Array.isArray(d.devices)) {
+          setMicDevices(d.devices)
+          const def = d.devices.find((x) => x.is_default)
+          if (def) setSelectedMic(String(def.index))
+        }
+      })
+      .catch(() => {})
   }, [])
 
-  const stopWebSpeech = () => {
-    try {
-      recRef.current?.stop()
-    } catch {
-      // ignore
-    }
-    recRef.current = null
-    setWebSpeechOn(false)
-  }
-
-  const startWebSpeech = () => {
-    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition
-    if (!SpeechRec) {
-      setAsrEngine('whisper')
-      return
-    }
-    const rec = new SpeechRec()
-    rec.continuous = true
-    rec.interimResults = true
-    rec.lang = 'en-IN'
-    rec.maxAlternatives = 1
-
-    rec.onresult = (event) => {
-      const idx = event.resultIndex
-      const res = event.results[idx]
-      const text = res[0]?.transcript || ''
-      const isFinal = res.isFinal
-      if (wsRef.current?.readyState === WebSocket.OPEN && text.trim()) {
-        wsRef.current.send(
-          JSON.stringify({
-            type: 'voice_partial',
-            text: text.trim(),
-            is_final: isFinal,
-            asr_ms: 35,
-          }),
-        )
-      }
-    }
-
-    rec.onend = () => {
-      if (recRef.current === rec) {
-        try {
-          rec.start()
-        } catch {
-          setWebSpeechOn(false)
-        }
-      }
-    }
-
-    rec.onerror = () => {}
-    recRef.current = rec
-    rec.start()
-    setWebSpeechOn(true)
-  }
-
   const toggleLiveVoice = async () => {
-    if (asrEngine === 'webspeech') {
-      if (webSpeechOn) {
-        stopWebSpeech()
-      } else {
-        if (voiceStatus.armed) {
-          await fetch('/api/voice/arm', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ armed: false }),
-          })
-        }
-        startWebSpeech()
-      }
-    } else {
-      stopWebSpeech()
-      await fetch('/api/voice/arm', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ armed: !voiceStatus.armed }),
-      })
-    }
+    await fetch('/api/voice/arm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ armed: !voiceStatus.armed }),
+    })
+  }
+
+  const changeMic = async (val) => {
+    setSelectedMic(val)
+    await fetch('/api/voice/device', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ device_index: val === '' ? null : Number(val) }),
+    })
   }
 
   const toggleWakeMode = async () => {
@@ -317,9 +270,9 @@ export default function App() {
     }
   }
 
-  const voiceActive = asrEngine === 'webspeech' ? webSpeechOn : voiceStatus.armed
   const latestExecuted = useMemo(() => events.find((e) => e.status === 'executed'), [events])
   const elixir = gameState?.elixir ?? 0
+  const ctx = gameState?.screen_context || 'home'
   const consumedSlice = transcript.raw_text.slice(0, transcript.consumed_len)
   const pendingSlice = transcript.raw_text.slice(transcript.consumed_len)
 
@@ -336,16 +289,16 @@ export default function App() {
               <div className="flex items-center gap-2">
                 <span className="font-black tracking-wide text-sm text-white">CLASH ROYALE LIVE STAGE</span>
                 <span className="inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40">
-                  ● LIVE STREAM
+                  ● {gameState?.stream_source === 'scrcpy_60fps' ? `${gameState.stream_fps} FPS` : 'ADB FALLBACK'}
                 </span>
-                {gameState?.adb_connected && (
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                    USB: {gameState.adb_device}
-                  </span>
-                )}
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#f5b731]/15 text-[#f5b731] border border-[#f5b731]/40 uppercase">
+                  SCREEN: {ctx}
+                </span>
               </div>
               <p className="text-[11px] text-slate-400">
-                Click <strong className="text-[#f5b731]">Mirror 60fps + Calibrate</strong> for 30+ FPS smooth screen &amp; auto-locked touch grid
+                {gameState?.stream_source === 'scrcpy_60fps'
+                  ? '30+ FPS low-latency scrcpy capture active'
+                  : 'Click Mirror 60fps + Calibrate to unlock smooth 30+ FPS stream'}
               </p>
             </div>
           </div>
@@ -375,7 +328,7 @@ export default function App() {
         </div>
       </main>
 
-      {/* RIGHT SIDE: Collapsible Pill OR Docked LEXI Trainer Sidebar */}
+      {/* RIGHT SIDE: Collapsible Pill OR Context-Aware JARVIS LEXI Sidebar */}
       {!sidebarOpen ? (
         <button
           onClick={() => setSidebarOpen(true)}
@@ -383,10 +336,10 @@ export default function App() {
           title='Expand LEXI Sidebar (or say "Lexi")'
         >
           <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-[#f5b731] to-[#d97706] text-[#090c14] flex items-center justify-center">
-            <Zap className={`w-5 h-5 ${voiceActive ? 'animate-pulse' : ''}`} />
+            <Zap className={`w-5 h-5 ${voiceStatus.armed ? 'animate-pulse' : ''}`} />
           </div>
           <span className="text-[11px] font-black tracking-widest text-[#f5b731]">LEXI</span>
-          <span className="text-[11px] font-mono tabular-nums text-fuchsia-300">{elixir.toFixed(1)}⚡</span>
+          <span className="text-[10px] font-mono uppercase text-slate-300">{ctx}</span>
           <ChevronLeft className="w-4 h-4 text-slate-400" />
         </button>
       ) : (
@@ -398,13 +351,13 @@ export default function App() {
               </div>
               <div>
                 <div className="flex items-center gap-1.5">
-                  <span className="font-black tracking-wider text-sm text-white">LEXI ENGINE</span>
-                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#f5b731]/20 text-[#f5b731] border border-[#f5b731]/40">
-                    TRAINER
+                  <span className="font-black tracking-wider text-sm text-white">LEXI JARVIS</span>
+                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#f5b731]/20 text-[#f5b731] border border-[#f5b731]/40 uppercase">
+                    {ctx}
                   </span>
                 </div>
                 <div className="text-[10px] font-mono text-slate-400">
-                  {wsConnected ? '● WS LIVE' : '○ OFFLINE'} · {latestExecuted?.latency?.total_ms ? `${latestExecuted.latency.total_ms}ms` : 'READY'}
+                  {wsConnected ? '● WS LIVE' : '○ OFFLINE'} · {voiceStatus.engine || 'vosk_en_in'}
                 </div>
               </div>
             </div>
@@ -419,7 +372,6 @@ export default function App() {
               <button
                 onClick={() => setSidebarOpen(false)}
                 className="rounded-lg border border-[#2a344e] bg-[#0d121f] p-1.5 text-slate-300 hover:text-white"
-                title='Minimize to Pill (or say "Sleep")'
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -428,7 +380,7 @@ export default function App() {
 
           <nav className="grid grid-cols-3 border-b border-[#222a40] bg-[#0e1423] text-[11px] font-bold">
             {[
-              { id: 'trainer', label: 'CONTROL' },
+              { id: 'trainer', label: 'JARVIS HUD' },
               { id: 'deck', label: 'ACCOUNT & CV' },
               { id: 'coach', label: 'AI COACH' },
             ].map((t) => (
@@ -449,34 +401,46 @@ export default function App() {
           <div className="flex-1 p-3.5 space-y-3 overflow-y-auto">
             {tab === 'trainer' && (
               <>
+                {/* Vosk Streaming Voice Console + Mic Selector */}
                 <div className="rounded-xl border border-[#252f48] bg-[#111728] p-3 space-y-2.5">
                   <div className="flex items-center gap-2">
                     <button
                       onClick={toggleLiveVoice}
                       className={`flex-1 inline-flex items-center justify-center gap-2 rounded-lg py-2 px-3 text-xs font-extrabold tracking-wide border transition ${
-                        voiceActive
+                        voiceStatus.armed
                           ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 shadow-[0_0_16px_rgba(16,185,129,0.25)]'
                           : 'bg-rose-500/15 border-rose-500/40 text-rose-200 hover:bg-rose-500/25'
                       }`}
                     >
-                      {voiceActive ? <Mic className="w-4 h-4 animate-pulse" /> : <MicOff className="w-4 h-4" />}
-                      {voiceActive ? 'VOICE ARMED' : 'ARM VOICE'}
+                      {voiceStatus.armed ? <Mic className="w-4 h-4 animate-pulse" /> : <MicOff className="w-4 h-4" />}
+                      {voiceStatus.armed ? 'VOSK VOICE ARMED' : 'ARM VOICE'}
                     </button>
-
-                    <select
-                      value={asrEngine}
-                      onChange={(e) => {
-                        stopWebSpeech()
-                        setAsrEngine(e.target.value)
-                      }}
-                      className="rounded-lg border border-[#2a344e] bg-[#0b0f19] px-2 py-2 text-[11px] font-semibold text-[#f5b731]"
-                    >
-                      <option value="webspeech">Fast Live Voice</option>
-                      <option value="whisper">Offline Whisper</option>
-                    </select>
                   </div>
 
-                  <div className="min-h-[50px] rounded-lg border border-[#202940] bg-[#080b13] p-2.5 font-mono text-xs leading-relaxed">
+                  {/* Mic Hardware Picker */}
+                  <select
+                    value={selectedMic}
+                    onChange={(e) => changeMic(e.target.value)}
+                    className="w-full rounded-lg border border-[#252f48] bg-[#080b13] px-2.5 py-1.5 text-[11px] text-slate-300"
+                  >
+                    {micDevices.map((d) => (
+                      <option key={d.index} value={d.index}>
+                        Mic [{d.index}]: {d.name}
+                      </option>
+                    ))}
+                  </select>
+
+                  {/* Audio level meter */}
+                  <div className="h-1.5 w-full rounded-full bg-[#080b13] overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-75 ${
+                        transcript.speech_active ? 'bg-emerald-400' : 'bg-sky-500/60'
+                      }`}
+                      style={{ width: `${Math.min(100, Math.round((transcript.audio_level || 0) * 100))}%` }}
+                    />
+                  </div>
+
+                  <div className="min-h-[48px] rounded-lg border border-[#202940] bg-[#080b13] p-2.5 font-mono text-xs leading-relaxed">
                     {transcript.raw_text ? (
                       <>
                         <span className="text-emerald-400 underline decoration-emerald-500/40 underline-offset-4">
@@ -486,10 +450,16 @@ export default function App() {
                       </>
                     ) : (
                       <span className="text-slate-500 text-[11px]">
-                        Say &quot;deploy valkyrie middle and then defend right&quot; or &quot;open decks&quot;
+                        {ctx === 'battle'
+                          ? 'Battle active! Say "deploy valkyrie middle and then defend right"'
+                          : 'On Home/Decks: Say "open decks", "start battle", or "scan phone"'}
                       </span>
                     )}
                   </div>
+
+                  {voiceStatus.error && (
+                    <div className="text-[11px] text-rose-400">{voiceStatus.error}</div>
+                  )}
 
                   <form
                     onSubmit={(e) => {
@@ -512,6 +482,7 @@ export default function App() {
                   </form>
                 </div>
 
+                {/* Trainer Mod Switches */}
                 <div className="grid grid-cols-2 gap-2">
                   <TrainerSwitch
                     label="Wake Word"
@@ -536,57 +507,76 @@ export default function App() {
                   />
                 </div>
 
-                <div className="rounded-xl border border-[#252f48] bg-[#111728] p-3 space-y-2.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-bold text-fuchsia-300 flex items-center gap-1.5 tabular-nums">
-                      <Flame className="w-4 h-4 text-fuchsia-400" />
-                      ELIXIR {elixir.toFixed(1)} / 10.0
-                    </span>
-                    <span className="text-[11px] font-mono text-slate-400">{gameState?.elixir_rate || 1}×</span>
-                  </div>
-
-                  <div className="h-2.5 w-full rounded-full bg-[#080b13] border border-[#252f48] overflow-hidden">
-                    <div
-                      className="h-full bg-gradient-to-r from-fuchsia-600 via-pink-500 to-fuchsia-400 transition-all duration-75"
-                      style={{ width: `${Math.min(100, elixir * 10)}%` }}
-                    />
-                  </div>
-
-                  {queue.length > 0 && (
-                    <div className="rounded-lg border border-[#f5b731]/50 bg-[#f5b731]/10 px-2.5 py-1.5 text-[11px] text-[#f5b731] font-semibold">
-                      PRE-QUEUED: {queue.map((q) => `${q.card} @ ${q.zone}`).join(' → ')}
+                {/* CONTEXT-AWARE SECTION: Battle HUD ONLY when in 'battle' or 'simulation'! */}
+                {ctx === 'battle' ? (
+                  <div className="rounded-xl border border-emerald-500/30 bg-[#111728] p-3 space-y-2.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-fuchsia-300 flex items-center gap-1.5 tabular-nums">
+                        <Flame className="w-4 h-4 text-fuchsia-400" />
+                        ELIXIR {elixir.toFixed(1)} / 10.0
+                      </span>
+                      <span className="text-[11px] font-mono text-emerald-300 flex items-center gap-1">
+                        <Swords className="w-3.5 h-3.5" /> BATTLE LIVE
+                      </span>
                     </div>
-                  )}
 
-                  <div className="grid grid-cols-4 gap-2 pt-1">
-                    {(gameState?.hand || []).map((slot) => (
+                    <div className="h-2.5 w-full rounded-full bg-[#080b13] border border-[#252f48] overflow-hidden">
                       <div
-                        key={slot.slot}
-                        className={`rounded-lg border p-1.5 text-center transition ${
-                          slot.affordable
-                            ? 'border-emerald-400/60 bg-[#0b101b] shadow-[0_0_10px_rgba(16,185,129,0.15)]'
-                            : 'border-[#20283d] bg-[#090c14] opacity-45 grayscale'
-                        }`}
-                      >
-                        <div className="relative mx-auto w-12 h-14 overflow-hidden rounded">
-                          <img
-                            src={`/static/cards/${encodeURIComponent(slot.card_name)}.png`}
-                            alt={slot.card_name}
-                            onError={(e) => {
-                              e.currentTarget.style.display = 'none'
-                            }}
-                            className="w-full h-full object-contain"
-                          />
-                          <span className="absolute top-0 left-0 bg-fuchsia-600 text-white text-[10px] font-black px-1 rounded">
-                            {slot.elixir_cost}
-                          </span>
-                        </div>
-                        <div className="text-[10px] font-bold text-slate-200 truncate mt-1">{slot.card_name}</div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
+                        className="h-full bg-gradient-to-r from-fuchsia-600 via-pink-500 to-fuchsia-400 transition-all duration-75"
+                        style={{ width: `${Math.min(100, elixir * 10)}%` }}
+                      />
+                    </div>
 
+                    {queue.length > 0 && (
+                      <div className="rounded-lg border border-[#f5b731]/50 bg-[#f5b731]/10 px-2.5 py-1.5 text-[11px] text-[#f5b731] font-semibold">
+                        PRE-QUEUED: {queue.map((q) => `${q.card} @ ${q.zone}`).join(' → ')}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-4 gap-2 pt-1">
+                      {(gameState?.hand || []).map((slot) => (
+                        <div
+                          key={slot.slot}
+                          className={`rounded-lg border p-1.5 text-center transition ${
+                            slot.affordable
+                              ? 'border-emerald-400/60 bg-[#0b101b] shadow-[0_0_10px_rgba(16,185,129,0.15)]'
+                              : 'border-[#20283d] bg-[#090c14] opacity-45 grayscale'
+                          }`}
+                        >
+                          <div className="relative mx-auto w-12 h-14 overflow-hidden rounded">
+                            <img
+                              src={`/static/cards/${encodeURIComponent(slot.card_name)}.png`}
+                              alt={slot.card_name}
+                              onError={(e) => {
+                                e.currentTarget.style.display = 'none'
+                              }}
+                              className="w-full h-full object-contain"
+                            />
+                            <span className="absolute top-0 left-0 bg-fuchsia-600 text-white text-[10px] font-black px-1 rounded">
+                              {slot.elixir_cost}
+                            </span>
+                          </div>
+                          <div className="text-[10px] font-bold text-slate-200 truncate mt-1">{slot.card_name}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-[#f5b731]/30 bg-[#111728] p-3 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-[#f5b731] flex items-center gap-1.5">
+                        <Shield className="w-4 h-4" />
+                        {ctx === 'decks' ? 'DECKS SCREEN DETECTED' : 'HOME LOBBY DETECTED'}
+                      </span>
+                      <span className="text-[10px] font-mono text-slate-400">STANDBY</span>
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      Elixir &amp; 4-Card Hand automatically unlock the moment a live match begins. Use voice to navigate menus or launch a match!
+                    </p>
+                  </div>
+                )}
+
+                {/* Hands-Free Menu Pad */}
                 <div className="rounded-xl border border-[#252f48] bg-[#111728] p-3 space-y-2">
                   <div className="text-[10px] font-bold uppercase tracking-widest text-[#f5b731] flex items-center gap-1.5">
                     <Gamepad2 className="w-3.5 h-3.5" />
