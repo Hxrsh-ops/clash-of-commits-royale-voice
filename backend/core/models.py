@@ -25,6 +25,9 @@ class ThreatSignal(BaseModel):
 
 class GameState(BaseModel):
     mode: Literal["simulation", "scrcpy_adb"] = "simulation"
+    screen_context: Literal["home", "decks", "battle"] = "home"
+    stream_source: str = "none"
+    stream_fps: float = 0.0
     game_mode: Literal[
         "standard_1v1",
         "double_elixir",
