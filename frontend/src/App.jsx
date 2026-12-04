@@ -81,7 +81,7 @@ export default function App() {
   const [events, setEvents] = useState([])
   const [transcript, setTranscript] = useState({ raw_text: '', consumed_len: 0, audio_level: 0, speech_active: false })
   const [voice, setVoice] = useState({ armed: false, engine: 'faster_whisper', awake: true, require_wake_word: false, error: null })
-  const [voiceMode, setVoiceMode] = useState('gemini_voice')
+  const [voiceMode, setVoiceMode] = useState('vosk_en_in')
   const [handsFreeOn, setHandsFreeOn] = useState(false)
   const [voiceErr, setVoiceErr] = useState('')
   const [aiReply, setAiReply] = useState('')
