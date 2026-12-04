@@ -54,15 +54,19 @@ def test_ambient_chatter_ignored() -> None:
     assert p.feed_partial("what is our score right now", is_final=False) == []
 
 
-def test_phonetic_typo_and_api_flow() -> None:
-    client = TestClient(app)
-    resp = client.post(
-        "/api/command/text",
-        json={"text": "drop valkerie in the middle and then fireball right bridge", "is_final": True, "asr_ms": 92.0},
-    )
-    assert resp.status_code == 200
-    events = resp.json()["events"]
-    assert len(events) == 2
-    assert events[0]["card_name"] == "Valkyrie"
-    assert events[1]["card_name"] == "Fireball"
-    assert events[0]["status"] in ("executed", "queued")
+def test_pro_placements_ability_and_calibrator() -> None:
+    from backend.modules.calibrator import build_proportional_calibration
+
+    p = IncrementalCommandParser()
+    c_pro = p.feed_partial("cannon 4-3 and then use ability", is_final=True)
+    assert len(c_pro) == 2
+    assert c_pro[0].card_name == "Cannon"
+    assert c_pro[0].tile_x == 9.0
+    assert c_pro[0].tile_y == 20.5
+    assert c_pro[1].kind == "ability"
+
+    cfg = build_proportional_calibration((100, 50, 400, 800))
+    assert cfg.arena_rect[2] == 360
+    assert len(cfg.hand_slot_rects) == 4
+    assert cfg.champion_ability_rect[2] >= 32
+

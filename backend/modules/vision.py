@@ -39,6 +39,7 @@ def save_calibration(cfg: CalibrationConfig) -> None:
 class VisionEngine:
     def __init__(self) -> None:
         self.mode: str = "simulation"
+        self.game_mode: str = "standard_1v1"
         self.calibration: CalibrationConfig = load_calibration()
         self.deck: list[str] = list(DEFAULT_DECK)
         self.hand_names: list[str] = self.deck[:4]
@@ -157,7 +158,14 @@ class VisionEngine:
                 hand_slots = self._build_sim_hand()
         else:
             # Simulation mode: realistic Clash Royale elixir regen (1 elixir / 2.8s in 1x)
-            self.elixir_rate = 2 if elapsed_match >= 120 else 1
+            if self.game_mode == "triple_elixir":
+                self.elixir_rate = 3
+            elif self.game_mode == "double_elixir":
+                self.elixir_rate = 2
+            elif self.game_mode == "ramp_up":
+                self.elixir_rate = 3 if elapsed_match >= 120 else (2 if elapsed_match >= 60 else 1)
+            else:
+                self.elixir_rate = 3 if elapsed_match >= 240 else (2 if elapsed_match >= 120 else 1)
             regen_per_sec = (1.0 / 2.8) * self.elixir_rate
             self.elixir = round(min(10.0, self.elixir + dt * regen_per_sec), 2)
             # Decay simulated threat gradually
@@ -176,6 +184,7 @@ class VisionEngine:
         vision_ms = round((time.perf_counter() - t0) * 1000, 2)
         state = GameState(
             mode="scrcpy_adb" if self.mode == "scrcpy_adb" else "simulation",
+            game_mode=self.game_mode,  # type: ignore[arg-type]
             match_active=True,
             elixir=self.elixir,
             elixir_rate=self.elixir_rate,  # type: ignore[arg-type]

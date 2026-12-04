@@ -25,6 +25,14 @@ class ThreatSignal(BaseModel):
 
 class GameState(BaseModel):
     mode: Literal["simulation", "scrcpy_adb"] = "simulation"
+    game_mode: Literal[
+        "standard_1v1",
+        "double_elixir",
+        "triple_elixir",
+        "sudden_death",
+        "ramp_up",
+        "rage",
+    ] = "standard_1v1"
     match_active: bool = True
     elixir: float = 6.0
     elixir_rate: Literal[1, 2, 3] = 1
@@ -40,9 +48,9 @@ class GameState(BaseModel):
 class ParsedClause(BaseModel):
     clause_id: str
     raw_text: str
-    kind: Literal["deploy", "tactical", "control"]
+    kind: Literal["deploy", "tactical", "control", "ability"]
     card_name: str | None = None
-    intent: str | None = None  # defend, counter_air, counter_swarm, push, cycle, spell_tower, cancel
+    intent: str | None = None  # defend, counter_air, counter_swarm, push, cycle, spell_tower, cancel, ability
     zone: str = "middle"
     tile_x: float = 9.0
     tile_y: float = 19.0
@@ -84,3 +92,4 @@ class CalibrationConfig(BaseModel):
             (345, 650, 72, 92),
         ]
     )
+    champion_ability_rect: tuple[int, int, int, int] = (365, 565, 48, 48)

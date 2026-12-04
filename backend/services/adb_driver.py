@@ -126,3 +126,19 @@ class AdbScrcpyDriver:
                     proc.stdin.flush()
 
         return round((time.perf_counter() - t0) * 1000, 2)
+
+    def trigger_ability(self, cfg: CalibrationConfig, mode: str = "simulation") -> float:
+        t0 = time.perf_counter()
+        ax, ay, aw, ah = cfg.champion_ability_rect
+        cx, cy = ax + aw // 2, ay + ah // 2
+        if mode == "scrcpy_adb":
+            try:
+                import pyautogui
+                pyautogui.PAUSE = 0.0
+                pyautogui.click(cx, cy)
+            except Exception:
+                proc = self._ensure_shell()
+                if proc and proc.stdin:
+                    proc.stdin.write(f"input tap {cx} {cy}\n")
+                    proc.stdin.flush()
+        return round((time.perf_counter() - t0) * 1000, 2)
