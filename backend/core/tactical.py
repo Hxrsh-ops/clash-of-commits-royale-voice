@@ -75,6 +75,12 @@ def resolve_clause_to_card(
                 else:
                     continue
 
+            # Game-mode adaptive weighting
+            if state.game_mode == "sudden_death" and ("building" in info.roles or "spell" in info.roles):
+                score += 20
+            elif state.game_mode == "triple_elixir" and info.cost >= 4:
+                score += 15
+
             # Prefer affordable cards first
             if state.elixir >= slot.elixir_cost:
                 score += 100

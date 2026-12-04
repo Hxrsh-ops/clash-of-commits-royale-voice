@@ -148,6 +148,26 @@ ZONES: dict[str, tuple[float, float]] = {
     "defend left": (4.0, 22.5),
     "defend right": (14.0, 22.5),
     "pocket": (9.0, 12.5),
+    # Pro Clash Royale 18x32 Tile Placements
+    "4 3": (9.0, 20.5),
+    "4-3": (9.0, 20.5),
+    "four three": (9.0, 20.5),
+    "3 3": (9.0, 20.0),
+    "3-3": (9.0, 20.0),
+    "three three": (9.0, 20.0),
+    "4 2": (9.0, 19.0),
+    "4-2": (9.0, 19.0),
+    "four two": (9.0, 19.0),
+    "kite left": (6.5, 20.0),
+    "kite right": (11.5, 20.0),
+    "anti barrel left": (3.5, 26.0),
+    "anti barrel right": (14.5, 26.0),
+    "anti barrel": (14.5, 26.0),
+    "tornado king left": (6.5, 27.0),
+    "tornado king right": (11.5, 27.0),
+    "tornado king": (11.5, 27.0),
+    "back corner left": (2.0, 30.0),
+    "back corner right": (16.0, 30.0),
 }
 
 DEFAULT_DECK: list[str] = [

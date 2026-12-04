@@ -20,6 +20,7 @@ from backend.core.models import ParsedClause
 
 CONNECTOR_RE = re.compile(r"\b(and then|then|and|also|next)\b|,")
 CONTROL_STOP_WORDS = {"stop", "cancel", "abort", "clear queue", "cancel queue"}
+ABILITY_TRIGGERS = {"use ability", "activate ability", "champion ability", "ability"}
 
 TACTICAL_TRIGGERS: dict[str, str] = {
     "counter air": "counter_air",
@@ -137,9 +138,10 @@ class IncrementalCommandParser:
             t0 = time.perf_counter()
 
             # 0. Instant stop / cancel control check
+            matched_ctrl = False
             for ctrl in CONTROL_STOP_WORDS:
                 m_ctrl = re.search(rf"\b{re.escape(ctrl)}\b", tail)
-                if m_ctrl:
+                if m_ctrl and m_ctrl.start() <= 12:
                     key = f"control:{ctrl}"
                     self.consumed_len += lead_trim + m_ctrl.end()
                     if not self._is_duplicate(key):
@@ -153,7 +155,33 @@ class IncrementalCommandParser:
                                 parse_ms=round((time.perf_counter() - t0) * 1000, 2),
                             )
                         )
-                    continue
+                    matched_ctrl = True
+                    break
+            if matched_ctrl:
+                continue
+
+            # 0b. Instant Champion Ability activation
+            matched_ab = False
+            for ab in sorted(ABILITY_TRIGGERS, key=len, reverse=True):
+                m_ab = re.search(rf"\b{re.escape(ab)}\b", tail)
+                if m_ab and m_ab.start() <= 15:
+                    key = "ability:champion"
+                    self.consumed_len += lead_trim + m_ab.end()
+                    if not self._is_duplicate(key):
+                        clauses.append(
+                            ParsedClause(
+                                clause_id=uuid.uuid4().hex[:8],
+                                raw_text=tail[: m_ab.end()],
+                                kind="ability",
+                                intent="ability",
+                                zone="champion",
+                                parse_ms=round((time.perf_counter() - t0) * 1000, 2),
+                            )
+                        )
+                    matched_ab = True
+                    break
+            if matched_ab:
+                continue
 
             # Split on first connector ONLY IF a complete clause already sits before it,
             # OR inspect the current leading segment before any connector.

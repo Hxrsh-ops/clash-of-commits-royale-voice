@@ -24,6 +24,11 @@ from backend.core.coach import generate_coach_report
 from backend.core.incremental_parser import IncrementalCommandParser
 from backend.core.models import CalibrationConfig
 from backend.core.voice_stream import AlwaysOnVoiceEngine
+from backend.modules.calibrator import (
+    build_proportional_calibration,
+    detect_scrcpy_window,
+    render_calibration_preview_b64,
+)
 from backend.modules.vision import VisionEngine, save_calibration
 from backend.services.adb_driver import AdbScrcpyDriver
 from backend.services.queue_manager import ElixirQueueManager
@@ -42,6 +47,10 @@ class StreamSimulateRequest(BaseModel):
 
 class ModeRequest(BaseModel):
     mode: str  # "simulation" | "scrcpy_adb"
+
+
+class GameModeRequest(BaseModel):
+    game_mode: str  # standard_1v1 | double_elixir | triple_elixir | sudden_death | ramp_up | rage
 
 
 class ThreatRequest(BaseModel):
@@ -251,6 +260,30 @@ def set_mode(req: ModeRequest) -> dict[str, Any]:
     if req.mode in ("simulation", "scrcpy_adb"):
         vision_engine.mode = req.mode
     return {"mode": vision_engine.mode}
+
+
+@app.post("/api/game-mode")
+def set_game_mode(req: GameModeRequest) -> dict[str, Any]:
+    allowed = {"standard_1v1", "double_elixir", "triple_elixir", "sudden_death", "ramp_up", "rage"}
+    if req.game_mode in allowed:
+        vision_engine.game_mode = req.game_mode
+    return {"game_mode": vision_engine.game_mode}
+
+
+@app.post("/api/calibration/auto-scrcpy")
+def auto_calibrate_scrcpy() -> dict[str, Any]:
+    win_rect = detect_scrcpy_window(vision_engine.calibration.window_title)
+    if not win_rect:
+        return {"ok": False, "error": "No open scrcpy window found. Launch scrcpy first."}
+    cfg = build_proportional_calibration(win_rect, vision_engine.calibration.window_title)
+    vision_engine.calibration = cfg
+    save_calibration(cfg)
+    return {"ok": True, "win_rect": win_rect, "calibration": cfg.model_dump()}
+
+
+@app.get("/api/calibration/preview")
+def preview_calibration() -> dict[str, Any]:
+    return render_calibration_preview_b64(vision_engine.calibration)
 
 
 @app.post("/api/threat/inject")

@@ -54,6 +54,30 @@ class ElixirQueueManager:
         if clause.kind == "control" and clause.intent == "cancel":
             return self.clear_queue()
 
+        if clause.kind == "ability":
+            exec_ms = self.driver.trigger_ability(self.vision.calibration, mode=self.vision.mode)
+            ev = ExecutionEvent(
+                event_id=uuid.uuid4().hex[:8],
+                timestamp=time.time(),
+                status="executed",
+                card_name="Champion Ability",
+                elixir_cost=1,
+                zone="champion",
+                tile_x=9.0,
+                tile_y=24.0,
+                raw_clause=clause.raw_text,
+                reason="Triggered Champion active ability button",
+                latency=LatencyBreakdown(
+                    asr_ms=asr_ms,
+                    parse_ms=clause.parse_ms,
+                    vision_ms=vision_ms,
+                    exec_ms=exec_ms,
+                    total_ms=round(asr_ms + clause.parse_ms + vision_ms + exec_ms, 2),
+                ),
+            )
+            self.history.append(ev)
+            return ev
+
         slot, tx, ty, reason = resolve_clause_to_card(clause, state)
         if slot is None or slot.slot < 0:
             ev = ExecutionEvent(

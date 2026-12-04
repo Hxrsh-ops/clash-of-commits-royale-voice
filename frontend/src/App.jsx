@@ -54,7 +54,35 @@ export default function App() {
   const [coachReport, setCoachReport] = useState(null)
   const [coachLoading, setCoachLoading] = useState(false)
   const [wsConnected, setWsConnected] = useState(false)
+  const [chimesEnabled, setChimesEnabled] = useState(true)
+  const [calPreview, setCalPreview] = useState(null)
   const wsRef = useRef(null)
+  const chimesRef = useRef(true)
+
+  useEffect(() => {
+    chimesRef.current = chimesEnabled
+  }, [chimesEnabled])
+
+  const playChime = (status) => {
+    if (!chimesRef.current) return
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext
+      if (!Ctx) return
+      const ctx = new Ctx()
+      const osc = ctx.createOscillator()
+      const gain = ctx.createGain()
+      osc.type = 'sine'
+      osc.frequency.value = status === 'executed' ? 880 : status === 'queued' ? 520 : 280
+      gain.gain.setValueAtTime(0.06, ctx.currentTime)
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.09)
+      osc.connect(gain)
+      gain.connect(ctx.destination)
+      osc.start()
+      osc.stop(ctx.currentTime + 0.09)
+    } catch {
+      // ignore audio context errors
+    }
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -85,11 +113,13 @@ export default function App() {
             if (data.transcript) setTranscript(data.transcript)
             if (data.voice) setVoiceStatus(data.voice)
             if (data.new_events?.length) {
+              data.new_events.forEach((ev) => playChime(ev.status))
               setEvents((prev) => [...data.new_events.slice().reverse(), ...prev].slice(0, 30))
             }
           } else if (data.type === 'transcript') {
             if (data.transcript) setTranscript(data.transcript)
             if (data.events?.length) {
+              data.events.forEach((ev) => playChime(ev.status))
               setEvents((prev) => [...data.events.slice().reverse(), ...prev].slice(0, 30))
             }
           }
@@ -147,6 +177,25 @@ export default function App() {
 
   const launchScrcpy = async () => {
     await fetch('/api/scrcpy/launch', { method: 'POST' })
+  }
+
+  const autoCalibrate = async () => {
+    const res = await fetch('/api/calibration/auto-scrcpy', { method: 'POST' })
+    const data = await res.json()
+    if (!data.ok) {
+      setCalPreview({ ok: false, error: data.error })
+      return
+    }
+    const prev = await fetch('/api/calibration/preview')
+    setCalPreview(await prev.json())
+  }
+
+  const switchGameMode = async (game_mode) => {
+    await fetch('/api/game-mode', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ game_mode }),
+    })
   }
 
   const fetchCoach = async () => {
@@ -235,13 +284,44 @@ export default function App() {
             ))}
           </div>
 
-          {/* scrcpy launcher */}
+          {/* scrcpy launcher + auto-calibrate */}
           <button
             onClick={launchScrcpy}
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 hover:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200"
           >
             <Smartphone className="w-3.5 h-3.5 text-amber-400" />
             {gameState?.adb_connected ? `ADB: ${gameState.adb_device}` : 'Launch scrcpy'}
+          </button>
+
+          <button
+            onClick={autoCalibrate}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 px-3 py-1.5 text-xs font-medium text-sky-200"
+          >
+            Auto-Calibrate
+          </button>
+
+          <select
+            value={gameState?.game_mode || 'standard_1v1'}
+            onChange={(e) => switchGameMode(e.target.value)}
+            className="rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200"
+          >
+            <option value="standard_1v1">1v1 Ladder</option>
+            <option value="double_elixir">2× Elixir</option>
+            <option value="triple_elixir">3× Triple Elixir</option>
+            <option value="sudden_death">Sudden Death</option>
+            <option value="ramp_up">Ramp Up</option>
+            <option value="rage">Rage Battle</option>
+          </select>
+
+          <button
+            onClick={() => setChimesEnabled((c) => !c)}
+            className={`rounded-xl border px-2.5 py-1.5 text-xs font-medium ${
+              chimesEnabled
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                : 'border-slate-700 bg-slate-950 text-slate-500'
+            }`}
+          >
+            {chimesEnabled ? 'Chimes ON' : 'Chimes OFF'}
           </button>
 
           {/* Always-on Mic Button */}
@@ -333,9 +413,10 @@ export default function App() {
             <div className="flex flex-wrap gap-1.5 pt-1">
               {[
                 { label: 'Mid-Sentence Combo', text: 'deploy valkyrie in the middle and then defend right' },
-                { label: 'Bridge Push + Spell', text: 'hog rider left bridge and then fireball right bridge' },
+                { label: 'Pro 4-3 Cannon', text: 'cannon 4-3' },
+                { label: 'Anti-Barrel Log', text: 'log anti barrel' },
+                { label: 'Champion Ability', text: 'use ability' },
                 { label: 'Counter Air!', text: 'counter air' },
-                { label: 'Auto-Defend Radar', text: 'defend' },
                 { label: 'Chatter Test (Ignored)', text: 'bro pass the charger please' },
                 { label: 'Cancel Queue', text: 'cancel' },
               ].map((preset) => (
@@ -599,6 +680,31 @@ export default function App() {
           </div>
         </section>
       </div>
+
+      {calPreview && (
+        <div className="rounded-2xl border border-sky-500/40 bg-slate-900/95 p-4 flex flex-col gap-3">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold text-sky-300">
+              scrcpy Auto-Calibration Preview
+            </span>
+            <button
+              onClick={() => setCalPreview(null)}
+              className="text-slate-400 hover:text-white px-2 py-0.5 rounded border border-slate-700"
+            >
+              Close
+            </button>
+          </div>
+          {calPreview.ok ? (
+            <img
+              src={`data:image/png;base64,${calPreview.image_b64}`}
+              alt="scrcpy calibration overlay"
+              className="max-h-96 object-contain rounded-xl border border-slate-800"
+            />
+          ) : (
+            <p className="text-xs text-amber-300">{calPreview.error}</p>
+          )}
+        </div>
+      )}
     </div>
   )
 }
