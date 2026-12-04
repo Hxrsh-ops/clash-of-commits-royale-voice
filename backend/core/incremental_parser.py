@@ -1,0 +1,281 @@
+"""
+Incremental Streaming Voice Command Parser (Zero End-of-Sentence Wait!).
+
+As ASR streams partial transcripts (e.g. "deploy valkyrie in the middle and then defend right"):
+  1. Immediately emits Valkyrie -> middle the moment "middle" arrives (no waiting for "and then defend right"!).
+  2. Advances consumed cursor so the second half ("and then defend right") streams cleanly next.
+  3. Rejects ambient hall chatter ("bro pass the charger") with zero false drops.
+  4. Deduplicates ASR partial jitter within a 1.2s cooldown window.
+"""
+
+from __future__ import annotations
+
+import difflib
+import re
+import time
+import uuid
+
+from backend.core.cards import ALIAS_TO_CARD, CARD_MAP, ZONES
+from backend.core.models import ParsedClause
+
+CONNECTOR_RE = re.compile(r"\b(and then|then|and|also|next)\b|,")
+CONTROL_STOP_WORDS = {"stop", "cancel", "abort", "clear queue", "cancel queue"}
+
+TACTICAL_TRIGGERS: dict[str, str] = {
+    "counter air": "counter_air",
+    "anti air": "counter_air",
+    "stop balloon": "counter_air",
+    "counter swarm": "counter_swarm",
+    "clear swarm": "counter_swarm",
+    "defend": "defend",
+    "counter": "defend",
+    "protect": "defend",
+    "push": "push",
+    "attack": "push",
+    "cycle": "cycle",
+    "spell": "spell_tower",
+}
+
+FILLER_WORDS = {
+    "deploy", "drop", "place", "put", "play", "use", "throw", "cast", "send",
+    "the", "in", "on", "at", "to", "into", "my", "please", "bro", "quickly", "now",
+    "and", "then", "also", "next", "a", "an",
+}
+
+# Build sorted alias keys longest-first for greedy phrase matching
+_SORTED_ALIASES = sorted(ALIAS_TO_CARD.keys(), key=len, reverse=True)
+_SORTED_ZONES = sorted(ZONES.keys(), key=len, reverse=True)
+_SORTED_TACTICAL = sorted(TACTICAL_TRIGGERS.keys(), key=len, reverse=True)
+_ALL_CARD_TOKENS = list(ALIAS_TO_CARD.keys())
+
+
+def _normalize(text: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9\s]", " ", text.lower())
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _fuzzy_find_card(norm_text: str) -> tuple[str | None, int]:
+    """Return (canonical_card_name, end_char_index) if confident match exists."""
+    for alias in _SORTED_ALIASES:
+        m = re.search(rf"\b{re.escape(alias)}\b", norm_text)
+        if m:
+            return ALIAS_TO_CARD[alias], m.end()
+
+    # Token-level fuzzy check for phonetic Whisper slips ("valkerie" -> "valkyrie")
+    for m in re.finditer(r"\b[a-z]{4,}\b", norm_text):
+        tok = m.group(0)
+        if tok in FILLER_WORDS or tok in ZONES or tok in TACTICAL_TRIGGERS:
+            continue
+        matches = difflib.get_close_matches(tok, _ALL_CARD_TOKENS, n=1, cutoff=0.80)
+        if matches:
+            return ALIAS_TO_CARD[matches[0]], m.end()
+    return None, -1
+
+
+def _find_zone(norm_text: str) -> tuple[str | None, int]:
+    for z in _SORTED_ZONES:
+        m = re.search(rf"\b{re.escape(z)}\b", norm_text)
+        if m:
+            return z, m.end()
+    return None, -1
+
+
+def _find_tactical(norm_text: str) -> tuple[str | None, int]:
+    for t in _SORTED_TACTICAL:
+        m = re.search(rf"\b{re.escape(t)}\b", norm_text)
+        if m:
+            return TACTICAL_TRIGGERS[t], m.end()
+    return None, -1
+
+
+class IncrementalCommandParser:
+    """
+    Stateful streaming parser.
+    Call feed_partial(full_utterance_text) on every ASR partial update,
+    and finalize_utterance() when VAD detects utterance end.
+    """
+
+    def __init__(self, dedupe_window_sec: float = 1.2) -> None:
+        self.dedupe_window_sec = dedupe_window_sec
+        self.consumed_len: int = 0
+        self._last_fired: dict[str, float] = {}
+
+    def reset_utterance(self) -> None:
+        self.consumed_len = 0
+
+    def _is_duplicate(self, key: str) -> bool:
+        now = time.monotonic()
+        # prune stale entries
+        self._last_fired = {
+            k: ts for k, ts in self._last_fired.items() if now - ts < self.dedupe_window_sec
+        }
+        if key in self._last_fired:
+            return True
+        self._last_fired[key] = now
+        return False
+
+    def feed_partial(self, raw_transcript: str, is_final: bool = False) -> list[ParsedClause]:
+        """
+        Inspect only the unconsumed tail of the streaming transcript.
+        Emits any complete clause IMMEDIATELY without waiting for is_final=True.
+        """
+        norm = _normalize(raw_transcript)
+        if not norm:
+            return []
+
+        if self.consumed_len > len(norm):
+            self.consumed_len = 0
+
+        clauses: list[ParsedClause] = []
+
+        while self.consumed_len < len(norm):
+            tail = norm[self.consumed_len :].lstrip()
+            lead_trim = len(norm[self.consumed_len :]) - len(tail)
+            if not tail:
+                break
+
+            t0 = time.perf_counter()
+
+            # 0. Instant stop / cancel control check
+            for ctrl in CONTROL_STOP_WORDS:
+                m_ctrl = re.search(rf"\b{re.escape(ctrl)}\b", tail)
+                if m_ctrl:
+                    key = f"control:{ctrl}"
+                    self.consumed_len += lead_trim + m_ctrl.end()
+                    if not self._is_duplicate(key):
+                        clauses.append(
+                            ParsedClause(
+                                clause_id=uuid.uuid4().hex[:8],
+                                raw_text=tail[: m_ctrl.end()],
+                                kind="control",
+                                intent="cancel",
+                                zone="none",
+                                parse_ms=round((time.perf_counter() - t0) * 1000, 2),
+                            )
+                        )
+                    continue
+
+            # Split on first connector ONLY IF a complete clause already sits before it,
+            # OR inspect the current leading segment before any connector.
+            conn = CONNECTOR_RE.search(tail)
+            segment = tail[: conn.start()].strip() if conn else tail
+            if not segment:
+                # Leading connector ("and then ...") -> skip connector and continue
+                if conn:
+                    self.consumed_len += lead_trim + conn.end()
+                    continue
+                break
+
+            card, card_end = _fuzzy_find_card(segment)
+            zone, zone_end = _find_zone(segment)
+            tactical, tac_end = _find_tactical(segment)
+
+            # Case 1: Card + Zone complete -> FIRE IMMEDIATELY (even mid-sentence!)
+            if card and zone:
+                end_pos = max(card_end, zone_end)
+                tx, ty = ZONES[zone]
+                # Spells targeting "left"/"right" without "bridge" default toward enemy tower unless "defend"
+                if "spell" in CARD_MAP[card].roles and zone in ("left", "right"):
+                    tx, ty = ZONES[f"{zone} bridge"]
+                key = f"deploy:{card}:{zone}"
+                self.consumed_len += lead_trim + end_pos
+                if conn and conn.start() <= end_pos + 2:
+                    self.consumed_len = max(self.consumed_len, len(norm) - len(tail) + conn.end())
+                if not self._is_duplicate(key):
+                    clauses.append(
+                        ParsedClause(
+                            clause_id=uuid.uuid4().hex[:8],
+                            raw_text=segment[:end_pos].strip(),
+                            kind="deploy",
+                            card_name=card,
+                            zone=zone,
+                            tile_x=tx,
+                            tile_y=ty,
+                            parse_ms=round((time.perf_counter() - t0) * 1000, 2),
+                        )
+                    )
+                continue
+
+            # Case 2: Card only -> fire ONLY if a connector followed ("deploy valkyrie and...") or utterance ended
+            if card and (conn is not None or is_final):
+                default_zone = "left tower" if "spell" in CARD_MAP[card].roles else "middle"
+                tx, ty = ZONES[default_zone]
+                end_pos = conn.end() if conn else card_end
+                key = f"deploy:{card}:{default_zone}"
+                self.consumed_len += lead_trim + end_pos
+                if not self._is_duplicate(key):
+                    clauses.append(
+                        ParsedClause(
+                            clause_id=uuid.uuid4().hex[:8],
+                            raw_text=segment,
+                            kind="deploy",
+                            card_name=card,
+                            zone=default_zone,
+                            tile_x=tx,
+                            tile_y=ty,
+                            parse_ms=round((time.perf_counter() - t0) * 1000, 2),
+                        )
+                    )
+                continue
+
+            # Case 3: Tactical Intent + Zone (e.g., "defend right", "counter air left", "push left bridge")
+            if tactical and zone:
+                end_pos = max(tac_end, zone_end)
+                tx, ty = ZONES[zone]
+                clean_zone = zone
+                if tactical == "defend" and zone.startswith("defend "):
+                    clean_zone = zone.removeprefix("defend ")
+                elif tactical == "defend" and zone in ("left", "right"):
+                    tx, ty = ZONES[f"defend {zone}"]
+                elif tactical == "push" and zone in ("left", "right"):
+                    tx, ty = ZONES[f"{zone} bridge"]
+                key = f"tactical:{tactical}:{clean_zone}"
+                self.consumed_len += lead_trim + end_pos
+                if conn and conn.start() <= end_pos + 2:
+                    self.consumed_len = max(self.consumed_len, len(norm) - len(tail) + conn.end())
+                if not self._is_duplicate(key):
+                    clauses.append(
+                        ParsedClause(
+                            clause_id=uuid.uuid4().hex[:8],
+                            raw_text=segment[:end_pos].strip(),
+                            kind="tactical",
+                            intent=tactical,
+                            zone=clean_zone,
+                            tile_x=tx,
+                            tile_y=ty,
+                            parse_ms=round((time.perf_counter() - t0) * 1000, 2),
+                        )
+                    )
+                continue
+
+            # Case 4: Bare tactical intent ("defend!" / "counter air!" / "cycle!") when utterance ends or connector appears
+            if tactical and (conn is not None or is_final):
+                end_pos = conn.end() if conn else tac_end
+                key = f"tactical:{tactical}:auto"
+                self.consumed_len += lead_trim + end_pos
+                if not self._is_duplicate(key):
+                    clauses.append(
+                        ParsedClause(
+                            clause_id=uuid.uuid4().hex[:8],
+                            raw_text=segment,
+                            kind="tactical",
+                            intent=tactical,
+                            zone="auto",
+                            tile_x=9.0,
+                            tile_y=21.5,
+                            parse_ms=round((time.perf_counter() - t0) * 1000, 2),
+                        )
+                    )
+                continue
+
+            # Incomplete clause still being spoken -> wait for more tokens unless final/connector
+            if conn is not None:
+                # Non-command chatter before connector -> skip safely!
+                self.consumed_len += lead_trim + conn.end()
+                continue
+            break
+
+        if is_final:
+            self.reset_utterance()
+
+        return clauses
