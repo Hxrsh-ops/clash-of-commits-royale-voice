@@ -1,7 +1,11 @@
-﻿# 1-Click Split-Screen Launcher (Native 60-120 FPS scrcpy + LEXI Operator Sidebar)
+# 1-Click Split-Screen Launcher (Native 60-120 FPS scrcpy + LEXI Operator Sidebar)
 #   Left  -> Native scrcpy Android mirror (launched directly in your desktop session!)
 #   Right -> LEXI Operator Sidebar App (Edge/Chrome --app mode at http://127.0.0.1:3000)
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$backendPython = Join-Path $Root '.venv\team312\Scripts\python.exe'
+if (!(Test-Path (Join-Path $Root '.venv\team312\Scripts\uvicorn.exe'))) {
+    $backendPython = Join-Path $Root '.venv\Scripts\python.exe'
+}
 $env:HTTP_PROXY = ""
 $env:HTTPS_PROXY = ""
 $env:ALL_PROXY = ""
@@ -47,7 +51,7 @@ if ($scrcpyExe) {
 }
 
 Write-Host "2. Starting interactive desktop LEXI Engine (:8000) & UI (:3000)..." -ForegroundColor Cyan
-Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd '$Root'; `$env:HTTP_PROXY=''; `$env:HTTPS_PROXY=''; `$env:ALL_PROXY=''; `$env:NO_PROXY='localhost,127.0.0.1'; & '$Root\.venv\Scripts\uvicorn.exe' backend.main:app --host 127.0.0.1 --port 8000 --reload --reload-dir backend"
+Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd '$Root'; `$env:HTTP_PROXY=''; `$env:HTTPS_PROXY=''; `$env:ALL_PROXY=''; `$env:NO_PROXY='localhost,127.0.0.1'; & '$backendPython' -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload --reload-dir backend"
 if (Test-Path "$Root\frontend\package.json") {
     Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd '$Root\frontend'; `$env:HTTP_PROXY=''; `$env:HTTPS_PROXY=''; `$env:NO_PROXY='localhost,127.0.0.1'; npx vite --host 127.0.0.1 --port 3000 --strictPort"
 }
