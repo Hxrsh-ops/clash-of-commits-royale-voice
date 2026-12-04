@@ -31,9 +31,9 @@ from typing import Callable, Protocol
 
 from core.schemas import Command
 from voice.microphone import Microphone, MicrophoneError, list_devices
-from voice.parser import CommandParser, _load
+from voice.parser import CommandParser, UiCommand, _load
 from voice.recognizer import (ModelNotFoundError, Recognizer, build_grammar,
-                              missing_words)
+                              display_text, missing_words)
 
 log = logging.getLogger("voice")
 
@@ -44,6 +44,7 @@ TranscriptCb = Callable[[str, bool, float], None]   # text, is_final, monotonic 
 ControlCb = Callable[[str], None]                    # "pause" | "resume"
 MetricCb = Callable[[str, float], None]              # stage name, milliseconds
 EventCb = Callable[[dict], None]                     # JSON-ready event
+UiCb = Callable[[UiCommand], object]                 # menu action; may return "rejected"
 
 
 class CommandSink(Protocol):
@@ -67,6 +68,7 @@ class VoiceService(threading.Thread):
                  on_control: ControlCb | None = None,
                  on_metric: MetricCb | None = None,
                  on_event: EventCb | None = None,
+                 on_ui_command: UiCb | None = None,
                  model_path: str | Path = DEFAULT_MODEL,
                  device: int | str | None = None) -> None:
         super().__init__(name="VoiceService", daemon=True)
@@ -76,6 +78,7 @@ class VoiceService(threading.Thread):
         self.on_control = on_control or self._default_control
         self.on_metric = on_metric or (lambda *a: None)
         self.on_event = on_event or (lambda *a: None)
+        self.on_ui_command = on_ui_command or (lambda *a: None)
         self._batches = itertools.count(1)
         self.model_path = model_path
         self.device = device
@@ -133,12 +136,13 @@ class VoiceService(threading.Thread):
                 if result is None:
                     continue
 
-                if result.text and utterance_start is None:
+                shown = display_text(result.text)
+                if shown and utterance_start is None:
                     utterance_start = captured_at
                     batch, order = f"b{next(self._batches)}", 0
-                self.on_transcript(result.text, result.is_final, captured_at)
-                if result.text or result.is_final:
-                    self._emit({"type": "transcript", "text": result.text,
+                self.on_transcript(shown, result.is_final, captured_at)
+                if shown or result.is_final:
+                    self._emit({"type": "transcript", "text": shown,
                                 "final": result.is_final, "t_s": captured_at})
 
                 t1 = time.perf_counter()
@@ -150,18 +154,30 @@ class VoiceService(threading.Thread):
                     self.on_control(parsed.control)
                     self._emit({"type": "control", "action": parsed.control,
                                 "t_s": captured_at})
-                for cmd in parsed.commands:
+                for action in parsed.actions:            # spoken order, deploys and UI
                     order += 1
-                    accepted = self.commands.submit(cmd)
-                    if not accepted:
-                        log.info("Queue rejected %s (paused, full or duplicate)", cmd)
-                    self._emit({"type": "command", "id": cmd.id, "batch": batch,
-                                "order": order, "card": cmd.card, "location": cmd.location,
-                                "speech_end_s": cmd.timestamp, "confidence": cmd.confidence,
-                                "accepted": accepted})
+                    if isinstance(action, UiCommand):
+                        try:
+                            accepted = self.on_ui_command(action) != "rejected"
+                        except Exception:
+                            log.exception("on_ui_command failed")
+                            accepted = False
+                        self._emit({"type": "ui_command", "id": action.id, "batch": batch,
+                                    "order": order, "action": action.action,
+                                    "number": action.number, "speech_end_s": action.timestamp,
+                                    "confidence": action.confidence, "accepted": accepted})
+                    else:
+                        accepted = self.commands.submit(action)
+                        if not accepted:
+                            log.info("Queue rejected %s (paused, full or duplicate)", action)
+                        self._emit({"type": "command", "id": action.id, "batch": batch,
+                                    "order": order, "card": action.card,
+                                    "location": action.location,
+                                    "speech_end_s": action.timestamp,
+                                    "confidence": action.confidence, "accepted": accepted})
                     if utterance_start is not None:
                         self.on_metric("speech_to_command_ms",
-                                       (cmd.timestamp - utterance_start) * 1000)
+                                       (action.timestamp - utterance_start) * 1000)
                 for rej in parsed.rejected:
                     self._emit({"type": "rejected", "batch": batch, "text": rej.text,
                                 "reason": rej.reason, "t_s": captured_at})
@@ -203,7 +219,8 @@ def _main() -> None:
         commands, stop, model_path=args.model, device=device,
         on_transcript=lambda t, f, ts: print(f"{'FINAL ' if f else '  ... '}{t}"),
         on_metric=lambda n, ms: n == "speech_to_command_ms" and print(f"  [{n}: {ms:.0f} ms]"),
-        on_event=lambda e: e["type"] == "rejected" and print(f"  !! rejected '{e['text']}': {e['reason']}"),
+        on_event=lambda e: e["type"] == "rejected" and print(f"  !! ignored '{e['text']}': {e['reason']}"),
+        on_ui_command=lambda u: print(f"  -> UI {u.action}" + (f" {u.number}" if u.number else "")),
     )
     svc.start()
     svc.ready.wait()

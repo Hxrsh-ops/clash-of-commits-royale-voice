@@ -5,7 +5,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from voice.parser import CONTROL_WORDS, FILLERS, SEPARATORS
+from voice.parser import CONTROL_WORDS, FILLERS, NUMBERS, SEPARATORS, _load
 
 
 class ModelNotFoundError(FileNotFoundError):
@@ -19,10 +19,14 @@ class RecognitionResult:
     confidence: float | None = None
 
 
-def build_grammar(card_aliases: dict, location_aliases: dict) -> list[str]:
-    """All words the player may say. A small vocabulary = faster, more accurate Vosk."""
-    words = {w for aliases in (card_aliases, location_aliases)
-             for phrase in aliases for w in phrase.lower().split()}
+def build_grammar(card_aliases: dict, location_aliases: dict,
+                  ui_actions: dict | None = None) -> list[str]:
+    """All words the player may say (cards, locations, menu actions, numbers, fillers).
+    A small vocabulary = faster, more accurate Vosk; anything else becomes [unk]."""
+    ui = ui_actions or _load("ui_actions.json")
+    words = {w for table in (card_aliases, location_aliases, ui["phrases"], NUMBERS)
+             for phrase in table if not phrase.startswith("_")
+             for w in phrase.lower().split()}
     words |= SEPARATORS | set(CONTROL_WORDS) | FILLERS
     return sorted(words) + ["[unk]"]
 
@@ -77,6 +81,17 @@ class Recognizer:
 
 
 def _clean(text: str) -> str:
+    """Keep [unk] markers (the parser uses them to ignore unclear speech),
+    collapsing repeats: "[unk] [unk] valk" -> "[unk] valk"."""
+    out: list[str] = []
+    for w in text.split():
+        if not (w == "[unk]" and out and out[-1] == "[unk]"):
+            out.append(w)
+    return " ".join(out)
+
+
+def display_text(text: str) -> str:
+    """Transcript for people: drop [unk] markers."""
     return " ".join(w for w in text.split() if w != "[unk]")
 
 

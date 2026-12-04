@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from voice.parser import CommandParser, _load  # noqa: E402
+from voice.parser import CommandParser, UiCommand, _load  # noqa: E402
 from voice.recognizer import Recognizer, build_grammar, wav_chunks  # noqa: E402
 from voice.voice_service import DEFAULT_MODEL  # noqa: E402
 
@@ -32,6 +32,13 @@ def replay(wav: Path, model: Path = DEFAULT_MODEL, verbose: bool = True) -> list
             print(f"{t:6.2f}s {'FINAL ' if res.is_final else '  ... '}{res.text}")
         parsed = parser.parse(res.text, res.is_final, timestamp=t, confidence=res.confidence)
         out += [(c.card, c.location, t) for c in parsed.commands]
+        if verbose:
+            for a in parsed.actions:
+                if isinstance(a, UiCommand):
+                    print(f"  -> UI {a.action}{'' if a.number is None else ' ' + str(a.number)}"
+                          f"  (fired at {t:.2f}s of audio)")
+            for r in parsed.rejected:
+                print(f"  !! ignored '{r.text}': {r.reason}")
         if res.is_final:
             parser.reset()
     res = rec.flush()

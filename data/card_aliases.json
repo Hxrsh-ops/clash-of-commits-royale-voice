@@ -11,13 +11,16 @@
   "knight": "knight",
   "arrows": "arrows",
   "skeletons": "skeletons",
-  "skellies": "skeletons",
+  "skeleton": "skeletons",
+  "skelly": "skeletons",
   "giant": "giant",
   "the log": "the_log",
   "log": "the_log",
   "mini pekka": "mini_pekka",
-  "mini peka": "mini_pekka",
   "mini": "mini_pekka",
   "zap": "zap",
-  "minions": "minions"
+  "minions": "minions",
+  "ice spirit": "ice_spirit",
+  "spirit": "ice_spirit",
+  "cannon": "cannon"
 }

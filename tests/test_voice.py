@@ -36,7 +36,7 @@ def final(parser, text):
     ("hog rider left and zap right tower", [("hog_rider", "left_bridge"), ("zap", "right_tower")]),
     ("valkyrie middle then hog rider left then fireball right tower",
      [("valkyrie", "middle"), ("hog_rider", "left_bridge"), ("fireball", "right_tower")]),
-    ("middle valkyrie", [("valkyrie", "middle")]),               # reversed order
+    ("middle valkyrie", []),                                     # reversed: not card+area
     ("play the valkyrie on the middle please", [("valkyrie", "middle")]),
     ("fire ball right bridge", [("fireball", "right_bridge")]),     # split word
     ("knight middle", [("knight", "middle")]),
@@ -224,7 +224,7 @@ def test_publish_mock_commands():
     ("musk right back", [("musketeer", "right_back")]),
     ("log right", [("the_log", "right_bridge")]),
     ("mini right bridge", [("mini_pekka", "right_bridge")]),
-    ("skellies middle", [("skeletons", "middle")]),
+    ("skelly middle", [("skeletons", "middle")]),
     ("walk middle", [("valkyrie", "middle")]),                 # accent slip
     ("hug left", [("hog_rider", "left_bridge")]),              # accent slip
     ("Valk middle, then Fireball right bridge",
@@ -242,10 +242,12 @@ def test_order_preserved_across_three_clauses(parser):
 
 
 @pytest.mark.parametrize("text, reason", [
-    ("valk hog middle", "ambiguous card"),
-    ("valkyrie middle left", "ambiguous location"),
-    ("fireball", "no location"),
-    ("right bridge", "no card"),
+    ("valk hog middle", "not a command pattern: CARD CARD LOCATION"),
+    ("valkyrie middle left", "not a command pattern: CARD LOCATION LOCATION"),
+    ("fireball", "not a command pattern: CARD"),
+    ("right bridge", "not a command pattern: LOCATION"),
+    ("middle valkyrie", "not a command pattern: LOCATION CARD"),
+    ("valk banana middle", "unknown words: banana"),
 ])
 def test_ambiguous_or_incomplete_rejected(parser, text, reason):
     parser.reset()
@@ -258,7 +260,7 @@ def test_ambiguity_rejection_does_not_block_other_clauses(parser):
     parser.reset()
     r = parser.parse("valk hog middle then fireball right bridge", is_final=True)
     assert [(c.card, c.location) for c in r.commands] == [("fireball", "right_bridge")]
-    assert [x.reason for x in r.rejected] == ["ambiguous card"]
+    assert [x.reason for x in r.rejected] == ["not a command pattern: CARD CARD LOCATION"]
 
 
 def test_partial_ambiguity_waits_instead_of_rejecting(parser):
@@ -279,7 +281,7 @@ def test_stutter_repeated_word_is_one_command(parser):
 
 
 def test_repeated_instruction_is_two_commands_in_order(parser):
-    assert final(parser, "skellies middle then skellies middle") == [
+    assert final(parser, "skelly middle then skelly middle") == [
         ("skeletons", "middle"), ("skeletons", "middle")]
 
 
@@ -339,7 +341,7 @@ def test_service_events_for_dashboard(monkeypatch):
     assert cmds[0]["speech_end_s"] < cmds[1]["speech_end_s"]
     assert any(e["type"] == "transcript" and not e["final"] for e in events)   # partials shown
     rej = [e for e in events if e["type"] == "rejected"]
-    assert rej[0]["batch"] == "b2" and rej[0]["reason"] == "no location"
+    assert rej[0]["batch"] == "b2" and rej[0]["reason"] == "not a command pattern: CARD"
     assert events[-1]["type"] == "control" and events[-1]["action"] == "pause"
 
 
