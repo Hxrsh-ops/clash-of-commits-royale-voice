@@ -15,3 +15,11 @@ temp/
 .pytest_cache/
 .DS_Store
 Thumbs.db
+models/**
+!models/**/
+!models/**/.gitkeep
+logs/**
+!logs/.gitkeep
+.ruff_cache/
+.coverage
+htmlcov/
