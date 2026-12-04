@@ -1,1 +1,1 @@
-"""Voice recognition and command parsing (Member 1)."""
+"""Member 1 owns offline voice recognition and parsing."""

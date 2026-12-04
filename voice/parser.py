@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -36,12 +37,13 @@ class ParseResult:
     control: str | None = None          # "pause" (clear queue) or "resume"
 
 
-def _load(name: str) -> dict[str, list[str]]:
+def _load(name: str) -> dict[str, str]:
+    """Flat alias file: {"spoken phrase": "canonical_id"}."""
     return json.loads((DATA_DIR / name).read_text(encoding="utf-8"))
 
 
-def _phrase_table(aliases: dict[str, list[str]]) -> dict[tuple[str, ...], str]:
-    return {tuple(a.lower().split()): key for key, words in aliases.items() for a in words}
+def _phrase_table(aliases: dict[str, str]) -> dict[tuple[str, ...], str]:
+    return {tuple(alias.lower().split()): key for alias, key in aliases.items()}
 
 
 class CommandParser:
@@ -63,7 +65,8 @@ class CommandParser:
         self._control_fired = False
 
     # ---- public -----------------------------------------------------------
-    def parse(self, text: str, is_final: bool) -> ParseResult:
+    def parse(self, text: str, is_final: bool, timestamp: float | None = None,
+              confidence: float | None = None) -> ParseResult:
         """Return only commands that have not been returned yet for this utterance."""
         tokens = self.normalize(text)
         result = ParseResult()
@@ -78,6 +81,7 @@ class CommandParser:
             return result
 
         segments = self._split(tokens)
+        ts = timestamp if timestamp is not None else time.monotonic()
         last_open = not is_final and tokens[-1] not in SEPARATORS
         for i, seg in enumerate(segments):
             if i in self._fired:
@@ -90,7 +94,8 @@ class CommandParser:
             if still_open and self._may_change(seg, loc, self.locations):
                 continue
             self._fired.add(i)
-            result.commands.append(Command(card=card[0], location=loc[0]))
+            result.commands.append(Command(card=card[0], location=loc[0],
+                                           timestamp=ts, confidence=confidence))
         return result
 
     def normalize(self, text: str) -> list[str]:

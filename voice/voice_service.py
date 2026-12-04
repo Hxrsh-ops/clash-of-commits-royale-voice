@@ -1,9 +1,10 @@
-"""Voice worker: microphone -> Vosk -> parser -> command queue.
+"""Voice worker: microphone -> Vosk -> parser -> CommandQueue.
 
-Output contract: each item put on command_queue is a list[Command]
-(core.schemas.Command(card, location)), one list per batch of newly
-recognized commands. Timing is reported separately via on_metric /
-on_commands so the shared Command schema stays unchanged.
+Contract (core/schemas.py, controller/command_queue.py):
+  - every recognized command is sent with commands.submit(Command(card, location,
+    timestamp=time.monotonic() of the audio chunk that completed it, confidence))
+  - "cancel" / "stop" / "pause" call commands.pause() (clears pending commands),
+    "resume" calls commands.resume()
 
 Run standalone to test with your mic:
     python -m voice.voice_service
@@ -14,12 +15,13 @@ from __future__ import annotations
 
 import argparse
 import logging
-import queue
 import threading
 import time
 from pathlib import Path
-from typing import Callable
+from time import monotonic
+from typing import Callable, Protocol
 
+from core.schemas import Command
 from voice.microphone import Microphone, MicrophoneError, list_devices
 from voice.parser import CommandParser, _load
 from voice.recognizer import (ModelNotFoundError, Recognizer, build_grammar,
@@ -28,38 +30,52 @@ from voice.recognizer import (ModelNotFoundError, Recognizer, build_grammar,
 log = logging.getLogger("voice")
 
 ROOT = Path(__file__).resolve().parent.parent
-try:  # use the team config if present
-    from config import VOSK_MODEL_PATH as DEFAULT_MODEL  # type: ignore
-except Exception:
-    DEFAULT_MODEL = ROOT / "models" / "vosk"
+DEFAULT_MODEL = ROOT / "models" / "vosk"
 
-TranscriptCb = Callable[[str, bool, float], None]   # text, is_final, timestamp
+TranscriptCb = Callable[[str, bool, float], None]   # text, is_final, monotonic timestamp
 ControlCb = Callable[[str], None]                    # "pause" | "resume"
 MetricCb = Callable[[str, float], None]              # stage name, milliseconds
-CommandsCb = Callable[[list, float], None]           # list[Command], audio capture time
+
+
+class CommandSink(Protocol):
+    """What the voice worker needs from controller.command_queue.CommandQueue."""
+    def submit(self, command: Command) -> bool: ...
+    def pause(self) -> list[Command]: ...
+    def resume(self) -> None: ...
+
+
+def publish_mock_commands(commands: CommandSink) -> None:
+    """Mock producer used by main.py's integration scaffold."""
+    commands.submit(Command("valkyrie", "middle", monotonic(), 1.0))
+    commands.submit(Command("fireball", "right_bridge", monotonic(), 1.0))
 
 
 class VoiceService(threading.Thread):
-    """Puts list[Command] on command_queue; reports transcripts, controls, metrics."""
+    """Listens continuously and submits Commands to the shared CommandQueue."""
 
-    def __init__(self, command_queue: queue.Queue, stop_event: threading.Event,
+    def __init__(self, commands: CommandSink, stop_event: threading.Event,
                  on_transcript: TranscriptCb | None = None,
                  on_control: ControlCb | None = None,
                  on_metric: MetricCb | None = None,
-                 on_commands: CommandsCb | None = None,
                  model_path: str | Path = DEFAULT_MODEL,
                  device: int | str | None = None) -> None:
         super().__init__(name="VoiceService", daemon=True)
-        self.command_queue = command_queue
+        self.commands = commands
         self.stop_event = stop_event
         self.on_transcript = on_transcript or (lambda *a: None)
-        self.on_control = on_control or (lambda *a: None)
+        self.on_control = on_control or self._default_control
         self.on_metric = on_metric or (lambda *a: None)
-        self.on_commands = on_commands or (lambda *a: None)
         self.model_path = model_path
         self.device = device
         self.error: Exception | None = None      # set if startup failed
         self.ready = threading.Event()
+
+    def _default_control(self, action: str) -> None:
+        if action == "pause":
+            cleared = self.commands.pause()
+            log.info("Voice pause: cleared %d pending command(s)", len(cleared))
+        elif action == "resume":
+            self.commands.resume()
 
     def run(self) -> None:
         try:
@@ -94,17 +110,18 @@ class VoiceService(threading.Thread):
                 self.on_transcript(result.text, result.is_final, captured_at)
 
                 t1 = time.perf_counter()
-                parsed = parser.parse(result.text, result.is_final)
+                parsed = parser.parse(result.text, result.is_final,
+                                      timestamp=captured_at, confidence=result.confidence)
                 self.on_metric("parse_ms", (time.perf_counter() - t1) * 1000)
 
                 if parsed.control:
                     self.on_control(parsed.control)
-                if parsed.commands:
-                    self.command_queue.put(parsed.commands)          # list[Command]
-                    self.on_commands(parsed.commands, captured_at)
+                for cmd in parsed.commands:
+                    if not self.commands.submit(cmd):
+                        log.info("Queue rejected %s (paused, full or duplicate)", cmd)
                     if utterance_start is not None:
                         self.on_metric("speech_to_command_ms",
-                                       (captured_at - utterance_start) * 1000)
+                                       (cmd.timestamp - utterance_start) * 1000)
 
                 if result.is_final:
                     parser.reset()
@@ -113,6 +130,10 @@ class VoiceService(threading.Thread):
 
 
 def _main() -> None:
+    from queue import Empty
+
+    from controller.command_queue import CommandQueue
+
     ap = argparse.ArgumentParser(description="Test the voice module with your microphone.")
     ap.add_argument("--model", default=str(DEFAULT_MODEL))
     ap.add_argument("--device", default=None, help="input device index or name")
@@ -134,14 +155,11 @@ def _main() -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     device = int(args.device) if args.device and args.device.isdigit() else args.device
-    q: queue.Queue = queue.Queue()
-    stop = threading.Event()
+    commands, stop = CommandQueue(), threading.Event()
     svc = VoiceService(
-        q, stop, model_path=args.model, device=device,
+        commands, stop, model_path=args.model, device=device,
         on_transcript=lambda t, f, ts: print(f"{'FINAL ' if f else '  ... '}{t}"),
-        on_control=lambda c: print(f"  >> CONTROL: {c}"),
-        on_commands=lambda cmds, t: print(f"  [queued {(time.monotonic() - t) * 1000:.0f} ms "
-                                          f"after the audio chunk was captured]"),
+        on_metric=lambda n, ms: n == "speech_to_command_ms" and print(f"  [{n}: {ms:.0f} ms]"),
     )
     svc.start()
     svc.ready.wait()
@@ -150,9 +168,13 @@ def _main() -> None:
     print("Speak commands, e.g. 'valkyrie middle then fireball right bridge'. Ctrl+C to quit.")
     try:
         while True:
-            commands = q.get()                                   # list[Command]
-            for cmd in commands:
-                print(f"  -> COMMAND {cmd}")
+            try:
+                cmd = commands.get(timeout=0.2)
+            except Empty:
+                continue
+            lag = (monotonic() - cmd.timestamp) * 1000
+            print(f"  -> COMMAND {cmd.card} @ {cmd.location}  (conf={cmd.confidence}, "
+                  f"dequeued {lag:.0f} ms after audio)")
     except KeyboardInterrupt:
         stop.set()
         svc.join(timeout=1)

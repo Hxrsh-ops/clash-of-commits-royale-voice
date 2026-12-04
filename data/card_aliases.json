@@ -1,14 +1,16 @@
 {
-  "valkyrie": ["valkyrie"],
-  "fireball": ["fireball", "fire ball"],
-  "hog_rider": ["hog rider"],
-  "musketeer": ["musketeer"],
-  "knight": ["knight"],
-  "arrows": ["arrows"],
-  "skeletons": ["skeletons"],
-  "giant": ["giant"],
-  "the_log": ["the log"],
-  "mini_pekka": ["mini pekka", "mini peka"],
-  "zap": ["zap"],
-  "minions": ["minions"]
+  "valkyrie": "valkyrie",
+  "fireball": "fireball",
+  "fire ball": "fireball",
+  "hog rider": "hog_rider",
+  "musketeer": "musketeer",
+  "knight": "knight",
+  "arrows": "arrows",
+  "skeletons": "skeletons",
+  "giant": "giant",
+  "the log": "the_log",
+  "mini pekka": "mini_pekka",
+  "mini peka": "mini_pekka",
+  "zap": "zap",
+  "minions": "minions"
 }

@@ -1,12 +1,14 @@
 # Supported Voice Commands
 
+Voice converts spoken phrases into `Command` dataclasses; the controller never parses text.
+
 Pattern: `<card> <location>` in any order, with optional filler words
 (drop, play, put, the, in, on, at, ...). Chain commands with `then` / `and` / `next`.
 
 Example: "Drop Valkyrie in the middle, then Fireball the right bridge"
 -> `valkyrie @ middle`, `fireball @ right_bridge`
 
-## Cards (data/card_aliases.json) — full names only
+## Cards (data/card_aliases.json, flat `{"phrase": "card_id"}`) — full names only
 
 Nicknames ("valk", "hog", "musk", "log", "mini") are NOT accepted.
 
@@ -25,7 +27,7 @@ Nicknames ("valk", "hog", "musk", "log", "mini") are NOT accepted.
 | zap | zap |
 | minions | minions |
 
-## Locations (data/location_aliases.json) — controller maps these ids to coordinates
+## Locations (data/location_aliases.json, flat `{"phrase": "location_id"}`) — controller maps these ids to coordinates
 
 | Location id | Say |
 |---|---|
@@ -38,12 +40,12 @@ Nicknames ("valk", "hog", "musk", "log", "mini") are NOT accepted.
 | left_tower | left tower, enemy left tower, left princess |
 | right_tower | right tower, enemy right tower, right princess |
 
-## Control words (not Commands — sent through on_control)
+## Control words (not Commands)
 
 | Say | Action |
 |---|---|
-| cancel, stop, pause | `pause`: emergency pause, controller clears pending commands |
-| resume | `resume` |
+| cancel, stop, pause | calls `CommandQueue.pause()`: clears pending commands, rejects new ones |
+| resume | calls `CommandQueue.resume()` |
 
 ## Behaviour notes
 
@@ -53,14 +55,16 @@ Nicknames ("valk", "hog", "musk", "log", "mini") are NOT accepted.
 - Close mis-recognitions of a full name are corrected ("valkyre" -> valkyrie,
   "valkyries" -> valkyrie), but short words are never fuzzed, so nicknames don't sneak in.
 
-## Output contract (core/schemas.py)
+## Output contract (core/schemas.py, controller/command_queue.py)
 
-Each item the voice worker puts on the command queue is a `list[Command]`:
+Each recognized command is sent individually with `CommandQueue.submit()`:
 
 ```python
-[Command(card="valkyrie", location="middle"), Command(card="fireball", location="right_bridge")]
+Command(card="valkyrie", location="middle", timestamp=<monotonic>, confidence=0.93)
 ```
 
-Timing is not inside Command. It is reported through VoiceService callbacks:
-`on_commands(list[Command], capture_time)` and `on_metric(name, ms)` with
-`recognize_ms`, `parse_ms` and `speech_to_command_ms`.
+- `timestamp` = `time.monotonic()` when the audio chunk that completed the command was
+  captured, so controller latency covers recognition + parsing + execution.
+- `confidence` = Vosk's average word confidence on final results, `None` on partials.
+- Each command is submitted once per utterance; partial results never resubmit it.
+- `voice.voice_service.publish_mock_commands(queue)` is kept for `main.py`'s mock run.

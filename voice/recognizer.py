@@ -22,7 +22,7 @@ class RecognitionResult:
 def build_grammar(card_aliases: dict, location_aliases: dict) -> list[str]:
     """All words the player may say. A small vocabulary = faster, more accurate Vosk."""
     words = {w for aliases in (card_aliases, location_aliases)
-             for phrases in aliases.values() for p in phrases for w in p.lower().split()}
+             for phrase in aliases for w in phrase.lower().split()}
     words |= SEPARATORS | set(CONTROL_WORDS) | FILLERS
     return sorted(words) + ["[unk]"]
 

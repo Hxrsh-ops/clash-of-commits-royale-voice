@@ -56,15 +56,22 @@ def test_final_parses(parser, text, expected):
 def test_scenario_output_shape(parser):
     from core.schemas import Command
     r = parser.parse("Drop Valkyrie in the middle, then Fireball the right bridge.",
-                     is_final=True)
-    assert r.commands == [Command(card="valkyrie", location="middle"),
-                          Command(card="fireball", location="right_bridge")]
+                     is_final=True, timestamp=12.5, confidence=0.9)
+    assert r.commands == [Command("valkyrie", "middle", 12.5, 0.9),
+                          Command("fireball", "right_bridge", 12.5, 0.9)]
+
+
+def test_default_timestamp_is_monotonic(parser):
+    import time
+    before = time.monotonic()
+    cmd = parser.parse("knight middle", is_final=True).commands[0]
+    assert before <= cmd.timestamp <= time.monotonic()
 
 
 def test_parse_commands_helper():
-    from core.schemas import Command
     from voice.parser import parse_commands
-    assert parse_commands("hog rider left") == [Command("hog_rider", "left_bridge")]
+    cmds = parse_commands("hog rider left")
+    assert [(c.card, c.location) for c in cmds] == [("hog_rider", "left_bridge")]
 
 
 def test_partial_waits_for_ambiguous_location(parser):
@@ -121,46 +128,89 @@ def test_parse_speed(parser):
     assert per_call_ms < 10        # 1000 calls total under 10 s -> < 10 ms each
 
 
-def test_voice_service_pipeline(monkeypatch):
-    """Scripted partial/final transcripts flow through the service into the queue."""
-    import queue, threading
+class _FakeMic:
+    def __init__(self, **kw):
+        self.n = 0
+
+    def read(self, timeout=0.2):
+        self.n += 1
+        return (b"\0" * 1600, 100.0 + self.n)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        pass
+
+
+def _run_service(monkeypatch, script):
+    import threading
+    from controller.command_queue import CommandQueue
     from voice import voice_service
-    from voice.recognizer import RecognitionResult
 
-    script = [RecognitionResult("valkyrie", False), RecognitionResult("valkyrie middle", False),
-              RecognitionResult("valkyrie middle then fireball right", False),
-              RecognitionResult("valkyrie middle then fireball right bridge", True, 0.92),
-              RecognitionResult("cancel", True, 0.9)]
-
-    class FakeMic:
-        def __init__(self, **kw): self.n = 0
-        def read(self, timeout=0.2):
-            self.n += 1
-            return (b"\0" * 1600, float(self.n))
-        def __enter__(self): return self
-        def __exit__(self, *a): pass
+    stop = threading.Event()
 
     class FakeRec:
-        def __init__(self, *a, **kw): self.it = iter(script)
+        def __init__(self, *a, **kw):
+            self.it = iter(script)
+
         def feed(self, chunk):
             r = next(self.it, None)
-            if r is None: stop.set()
+            if r is None:
+                stop.set()
             return r
 
-    monkeypatch.setattr(voice_service, "Microphone", FakeMic)
+    monkeypatch.setattr(voice_service, "Microphone", _FakeMic)
     monkeypatch.setattr(voice_service, "Recognizer", FakeRec)
-    q, stop, controls, transcripts = queue.Queue(), threading.Event(), [], []
-    svc = voice_service.VoiceService(q, stop, on_control=controls.append,
+    queue, transcripts = CommandQueue(), []
+    svc = voice_service.VoiceService(queue, stop,
                                      on_transcript=lambda t, f, ts: transcripts.append((t, f)))
-    svc.start(); svc.join(timeout=2)
-    batches = []
-    while not q.empty():
-        batches.append(q.get())
-    assert all(isinstance(b, list) for b in batches)            # list[Command] per item
-    got = [c for b in batches for c in b]
-    assert [(c.card, c.location) for c in got] == [("valkyrie", "middle"), ("fireball", "right_bridge")]
-    assert controls == ["pause"]
-    assert transcripts[-1] == ("cancel", True)
+    svc.start()
+    svc.join(timeout=2)
+    return queue, transcripts
+
+
+def _drain(queue):
+    from queue import Empty
+    out = []
+    while True:
+        try:
+            out.append(queue.get(timeout=0.01))
+        except Empty:
+            return out
+
+
+def test_voice_service_submits_to_command_queue(monkeypatch):
+    from voice.recognizer import RecognitionResult
+    script = [RecognitionResult("valkyrie", False), RecognitionResult("valkyrie middle", False),
+              RecognitionResult("valkyrie middle then fireball right", False),
+              RecognitionResult("valkyrie middle then fireball right bridge", True, 0.92)]
+    queue, transcripts = _run_service(monkeypatch, script)
+    got = _drain(queue)
+    assert [(c.card, c.location) for c in got] == [("valkyrie", "middle"),
+                                                   ("fireball", "right_bridge")]
+    assert got[0].timestamp < got[1].timestamp          # audio capture times
+    assert got[1].confidence == 0.92
+    assert transcripts[-1] == ("valkyrie middle then fireball right bridge", True)
+
+
+def test_voice_cancel_pauses_and_clears_queue(monkeypatch):
+    from voice.recognizer import RecognitionResult
+    script = [RecognitionResult("knight middle", True, 0.9), RecognitionResult("cancel", True),
+              RecognitionResult("giant left", True, 0.9)]
+    queue, _ = _run_service(monkeypatch, script)
+    assert queue.paused is True
+    assert _drain(queue) == []                          # knight cleared, giant rejected
+
+
+def test_publish_mock_commands():
+    from controller.command_queue import CommandQueue
+    from voice.voice_service import publish_mock_commands
+    q = CommandQueue()
+    publish_mock_commands(q)
+    got = _drain(q)
+    assert [(c.card, c.location) for c in got] == [("valkyrie", "middle"),
+                                                   ("fireball", "right_bridge")]
 
 
 @pytest.mark.parametrize("text", [
