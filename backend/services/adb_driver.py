@@ -43,16 +43,61 @@ class AdbScrcpyDriver:
                 [self.adb_path, "devices"],
                 capture_output=True,
                 text=True,
-                timeout=3,
+                timeout=6,
             )
-            for line in res.stdout.splitlines()[1:]:
-                parts = line.strip().split()
+            for line in res.stdout.splitlines():
+                s = line.strip()
+                if not s or s.startswith("List of") or s.startswith("*"):
+                    continue
+                parts = s.split()
                 if len(parts) >= 2 and parts[1] == "device":
                     self.connected_device = parts[0]
                     return self.connected_device
         except Exception:
             pass
         self.connected_device = None
+        return None
+
+    def launch_clash_royale(self) -> bool:
+        if not self.adb_path or not self.connected_device:
+            return False
+        try:
+            res = subprocess.run(
+                [
+                    self.adb_path,
+                    "-s",
+                    self.connected_device,
+                    "shell",
+                    "monkey",
+                    "-p",
+                    "com.supercell.clashroyale",
+                    "-c",
+                    "android.intent.category.LAUNCHER",
+                    "1",
+                ],
+                capture_output=True,
+                timeout=6,
+            )
+            return res.returncode == 0
+        except Exception:
+            return False
+
+    def get_phone_size(self) -> tuple[int, int] | None:
+        if not self.adb_path or not self.connected_device:
+            return None
+        try:
+            res = subprocess.run(
+                [self.adb_path, "-s", self.connected_device, "shell", "wm", "size"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            for part in res.stdout.replace("Physical size:", "").split():
+                if "x" in part:
+                    w_s, h_s = part.strip().split("x")
+                    return (int(w_s), int(h_s))
+        except Exception:
+            pass
         return None
 
     def launch_scrcpy(self) -> bool:
@@ -121,8 +166,13 @@ class AdbScrcpyDriver:
             except Exception:
                 proc = self._ensure_shell()
                 if proc and proc.stdin:
-                    proc.stdin.write(f"input tap {card_cx} {card_cy}\n")
-                    proc.stdin.write(f"input tap {arena_cx} {arena_cy}\n")
+                    pw, ph = cfg.phone_size
+                    p_slot_x = int((0.22 + slot_idx * 0.19 + 0.085) * pw)
+                    p_slot_y = int(0.835 * ph)
+                    p_arena_x = int((0.05 + (max(0.0, min(18.0, tile_x)) / 18.0) * 0.90) * pw)
+                    p_arena_y = int((0.11 + (max(0.0, min(32.0, tile_y)) / 32.0) * 0.62) * ph)
+                    proc.stdin.write(f"input tap {p_slot_x} {p_slot_y}\n")
+                    proc.stdin.write(f"input tap {p_arena_x} {p_arena_y}\n")
                     proc.stdin.flush()
 
         return round((time.perf_counter() - t0) * 1000, 2)

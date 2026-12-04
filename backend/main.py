@@ -22,8 +22,15 @@ from pydantic import BaseModel
 from backend.config import OLLAMA_BASE_URL, OLLAMA_MODEL
 from backend.core.coach import generate_coach_report
 from backend.core.incremental_parser import IncrementalCommandParser
+from backend.core.knowledge_base import knowledge
 from backend.core.models import CalibrationConfig
 from backend.core.voice_stream import AlwaysOnVoiceEngine
+from backend.modules.account_learner import (
+    annotate_live_frame_b64,
+    grab_scrcpy_or_adb_frame,
+    load_learned_profile,
+    scan_account_from_frame,
+)
 from backend.modules.calibrator import (
     build_proportional_calibration,
     detect_scrcpy_window,
@@ -296,7 +303,17 @@ def inject_threat(req: ThreatRequest) -> dict[str, Any]:
 def launch_scrcpy() -> dict[str, Any]:
     dev = adb_driver.check_device()
     ok = adb_driver.launch_scrcpy() if dev else False
-    return {"launched": ok, "device": dev, "scrcpy_found": adb_driver.scrcpy_path is not None}
+    cr_ok = adb_driver.launch_clash_royale() if dev else False
+    phone_size = adb_driver.get_phone_size() if dev else None
+    if phone_size:
+        vision_engine.calibration.phone_size = phone_size
+    return {
+        "launched": ok,
+        "clash_royale_launched": cr_ok,
+        "device": dev,
+        "phone_size": phone_size,
+        "scrcpy_found": adb_driver.scrcpy_path is not None,
+    }
 
 
 @app.post("/api/calibration")
@@ -309,6 +326,56 @@ def update_calibration(cfg: CalibrationConfig) -> dict[str, Any]:
 @app.post("/api/coach/report")
 def coach_report() -> dict[str, Any]:
     return generate_coach_report(queue_manager.history)
+
+
+@app.get("/api/knowledge/summary")
+def knowledge_summary() -> dict[str, int]:
+    return knowledge.summary()
+
+
+@app.get("/api/knowledge/card/{card_name}")
+def knowledge_card(card_name: str) -> dict[str, Any]:
+    card = knowledge.get_card(card_name)
+    if not card:
+        return {"found": False, "card_name": card_name}
+    return {"found": True, "card": card}
+
+
+@app.get("/api/lexi/profile")
+def lexi_profile() -> dict[str, Any]:
+    prof = load_learned_profile()
+    return {"profile": prof}
+
+
+@app.post("/api/lexi/scan-account")
+def lexi_scan_account() -> dict[str, Any]:
+    dev = adb_driver.check_device()
+    frame, source = grab_scrcpy_or_adb_frame(adb_driver.adb_path, dev)
+    if frame is None:
+        return {"ok": False, "error": "No phone frame available. Check USB debugging or scrcpy."}
+    profile = scan_account_from_frame(frame, vision_engine._templates)
+    deck_names = [d["name"] for d in profile.get("detected_deck", []) if d.get("name") and d["name"] != "Unknown"]
+    if len(deck_names) >= 4:
+        vision_engine.deck = deck_names
+        vision_engine.hand_names = deck_names[:4]
+        vision_engine.queue_names = deck_names[4:]
+    return {"ok": True, "source": source, "profile": profile}
+
+
+@app.get("/api/vision/live-frame")
+def vision_live_frame() -> dict[str, Any]:
+    dev = adb_driver.connected_device or adb_driver.check_device()
+    frame, source = grab_scrcpy_or_adb_frame(adb_driver.adb_path, dev)
+    if frame is None:
+        return {"ok": False, "error": "Phone not connected or screen locked"}
+    state, _ = vision_engine.step_and_read(adb_connected=dev is not None, adb_device=dev)
+    return annotate_live_frame_b64(
+        frame,
+        elixir=state.elixir,
+        hand_slots=[s.model_dump() for s in state.hand],
+        threat_lane=state.threat.lane,
+        source=source,
+    )
 
 
 @app.websocket("/ws/events")
