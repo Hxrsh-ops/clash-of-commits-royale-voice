@@ -17,6 +17,7 @@ from typing import Any
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from backend.config import OLLAMA_BASE_URL, OLLAMA_MODEL
@@ -27,6 +28,7 @@ from backend.core.models import CalibrationConfig
 from backend.core.voice_stream import AlwaysOnVoiceEngine
 from backend.modules.account_learner import (
     annotate_live_frame_b64,
+    annotate_live_frame_bytes,
     grab_scrcpy_or_adb_frame,
     load_learned_profile,
     scan_account_from_frame,
@@ -67,6 +69,11 @@ class ThreatRequest(BaseModel):
 
 class VoiceToggleRequest(BaseModel):
     armed: bool
+
+
+class WakeConfigRequest(BaseModel):
+    awake: bool | None = None
+    require_wake_word: bool | None = None
 
 
 vision_engine = VisionEngine()
@@ -172,6 +179,8 @@ async def _background_tick() -> None:
                     "armed": voice_engine.armed,
                     "model_loaded": voice_engine.model_loaded,
                     "ambient_rms": round(voice_engine.ambient_rms, 4),
+                    "awake": parser.awake,
+                    "require_wake_word": parser.require_wake_word,
                     "error": voice_engine.last_error,
                 },
                 "new_events": [e.model_dump() for e in fired],
@@ -376,6 +385,40 @@ def vision_live_frame() -> dict[str, Any]:
         threat_lane=state.threat.lane,
         source=source,
     )
+
+
+@app.post("/api/lexi/wake")
+def lexi_wake(req: WakeConfigRequest) -> dict[str, bool]:
+    if req.awake is not None:
+        parser.awake = req.awake
+    if req.require_wake_word is not None:
+        parser.require_wake_word = req.require_wake_word
+    return {"awake": parser.awake, "require_wake_word": parser.require_wake_word}
+
+
+@app.get("/api/vision/stream.mjpg")
+async def vision_mjpeg_stream() -> StreamingResponse:
+    async def frame_gen():
+        while True:
+            dev = adb_driver.connected_device or adb_driver.check_device()
+            frame, source = await asyncio.to_thread(grab_scrcpy_or_adb_frame, adb_driver.adb_path, dev)
+            if frame is not None:
+                state, _ = vision_engine.step_and_read(adb_connected=dev is not None, adb_device=dev)
+                jpg = annotate_live_frame_bytes(
+                    frame,
+                    elixir=state.elixir,
+                    hand_slots=[s.model_dump() for s in state.hand],
+                    threat_lane=state.threat.lane,
+                    source=source,
+                )
+                if jpg:
+                    yield (
+                        b"--frame\r\n"
+                        b"Content-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n"
+                    )
+            await asyncio.sleep(0.08)
+
+    return StreamingResponse(frame_gen(), media_type="multipart/x-mixed-replace; boundary=frame")
 
 
 @app.websocket("/ws/events")

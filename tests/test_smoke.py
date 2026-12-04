@@ -70,3 +70,24 @@ def test_pro_placements_ability_and_calibrator() -> None:
     assert len(cfg.hand_slot_rects) == 4
     assert cfg.champion_ability_rect[2] >= 32
 
+
+def test_wake_word_hands_free_nav_and_fast_counter() -> None:
+    from backend.core.knowledge_base import knowledge
+
+    p = IncrementalCommandParser()
+    p.require_wake_word = True
+    p.awake = False
+
+    # Ignored while sleeping
+    assert p.feed_partial("open decks", is_final=True) == []
+
+    # Wakes on "lexi" and executes command in the same breath!
+    c = p.feed_partial("lexi open decks", is_final=True)
+    assert len(c) == 2
+    assert c[0].kind == "wake" and c[0].intent == "wake"
+    assert c[1].kind == "nav" and c[1].intent == "nav_tab_decks"
+    assert p.awake is True
+
+    assert knowledge.fast_counter_for("air", ["Valkyrie", "Musketeer", "Hog Rider"]) == "Musketeer"
+
+

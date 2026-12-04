@@ -21,6 +21,34 @@ from backend.core.models import ParsedClause
 CONNECTOR_RE = re.compile(r"\b(and then|then|and|also|next)\b|,")
 CONTROL_STOP_WORDS = {"stop", "cancel", "abort", "clear queue", "cancel queue"}
 ABILITY_TRIGGERS = {"use ability", "activate ability", "champion ability", "ability"}
+WAKE_TRIGGERS = {"hey lexi", "wake up lexi", "lexi"}
+SLEEP_TRIGGERS = {"sleep lexi", "go to sleep", "minimize lexi", "hide lexi", "sleep", "minimize"}
+
+NAV_TRIGGERS: dict[str, str] = {
+    "start battle": "nav_battle",
+    "play match": "nav_battle",
+    "find match": "nav_battle",
+    "open shop": "nav_tab_shop",
+    "open decks": "nav_tab_decks",
+    "open cards": "nav_tab_decks",
+    "go home": "nav_tab_home",
+    "battle tab": "nav_tab_home",
+    "open clan": "nav_tab_clan",
+    "open events": "nav_tab_events",
+    "play again": "nav_ok",
+    "tap ok": "nav_ok",
+    "confirm": "nav_ok",
+    "go back": "nav_back",
+    "back": "nav_back",
+    "good game": "nav_emote_gg",
+    "well played": "nav_emote_wp",
+    "emote": "nav_emote_gg",
+    "deck 1": "nav_deck_1",
+    "deck 2": "nav_deck_2",
+    "deck 3": "nav_deck_3",
+    "deck 4": "nav_deck_4",
+    "deck 5": "nav_deck_5",
+}
 
 TACTICAL_TRIGGERS: dict[str, str] = {
     "counter air": "counter_air",
@@ -100,6 +128,8 @@ class IncrementalCommandParser:
         self.dedupe_window_sec = dedupe_window_sec
         self.consumed_len: int = 0
         self._last_fired: dict[str, float] = {}
+        self.require_wake_word: bool = False
+        self.awake: bool = True
 
     def reset_utterance(self) -> None:
         self.consumed_len = 0
@@ -136,6 +166,78 @@ class IncrementalCommandParser:
                 break
 
             t0 = time.perf_counter()
+
+            # -1. Wake word ("lexi" / "hey lexi") and Sleep triggers
+            matched_wake = False
+            for w in sorted(WAKE_TRIGGERS, key=len, reverse=True):
+                m_w = re.search(rf"\b{re.escape(w)}\b", tail)
+                if m_w and m_w.start() <= 16:
+                    self.awake = True
+                    self.consumed_len += lead_trim + m_w.end()
+                    if not self._is_duplicate("wake:lexi"):
+                        clauses.append(
+                            ParsedClause(
+                                clause_id=uuid.uuid4().hex[:8],
+                                raw_text=tail[: m_w.end()],
+                                kind="wake",
+                                intent="wake",
+                                zone="ui",
+                                parse_ms=round((time.perf_counter() - t0) * 1000, 2),
+                            )
+                        )
+                    matched_wake = True
+                    break
+            if matched_wake:
+                continue
+
+            matched_sleep = False
+            for s_w in sorted(SLEEP_TRIGGERS, key=len, reverse=True):
+                m_s = re.search(rf"\b{re.escape(s_w)}\b", tail)
+                if m_s and m_s.start() <= 14:
+                    self.awake = False
+                    self.consumed_len += lead_trim + m_s.end()
+                    if not self._is_duplicate("wake:sleep"):
+                        clauses.append(
+                            ParsedClause(
+                                clause_id=uuid.uuid4().hex[:8],
+                                raw_text=tail[: m_s.end()],
+                                kind="wake",
+                                intent="sleep",
+                                zone="ui",
+                                parse_ms=round((time.perf_counter() - t0) * 1000, 2),
+                            )
+                        )
+                    matched_sleep = True
+                    break
+            if matched_sleep:
+                continue
+
+            if self.require_wake_word and not self.awake:
+                # Ignore commands until "Lexi" wakes the assistant
+                break
+
+            # -0.5 Hands-Free Full Clash Royale UI Navigation & Emotes
+            matched_nav = False
+            for nav_phrase in sorted(NAV_TRIGGERS.keys(), key=len, reverse=True):
+                m_nav = re.search(rf"\b{re.escape(nav_phrase)}\b", tail)
+                if m_nav and m_nav.start() <= 14:
+                    nav_intent = NAV_TRIGGERS[nav_phrase]
+                    self.consumed_len += lead_trim + m_nav.end()
+                    if not self._is_duplicate(f"nav:{nav_intent}"):
+                        clauses.append(
+                            ParsedClause(
+                                clause_id=uuid.uuid4().hex[:8],
+                                raw_text=tail[: m_nav.end()],
+                                kind="nav",
+                                intent=nav_intent,
+                                zone="menu",
+                                parse_ms=round((time.perf_counter() - t0) * 1000, 2),
+                            )
+                        )
+                    matched_nav = True
+                    break
+            if matched_nav:
+                continue
 
             # 0. Instant stop / cancel control check
             matched_ctrl = False

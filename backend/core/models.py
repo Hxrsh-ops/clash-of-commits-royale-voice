@@ -48,9 +48,9 @@ class GameState(BaseModel):
 class ParsedClause(BaseModel):
     clause_id: str
     raw_text: str
-    kind: Literal["deploy", "tactical", "control", "ability"]
+    kind: Literal["deploy", "tactical", "control", "ability", "nav", "wake"]
     card_name: str | None = None
-    intent: str | None = None  # defend, counter_air, counter_swarm, push, cycle, spell_tower, cancel, ability
+    intent: str | None = None  # defend, counter_air, counter_swarm, push, cycle, spell_tower, cancel, ability, nav_*, wake, sleep
     zone: str = "middle"
     tile_x: float = 9.0
     tile_y: float = 19.0
