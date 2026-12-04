@@ -42,3 +42,43 @@ def test_rotated_device_taps_use_phone_pixels():
     calibration = PhoneCalibration("test", (501, 1001), 1, ((.2, .9),)*4, (.1, .1, .9, .7))
     AdbExecutor(calibration, run).dispatch(Card("valkyrie", 1, 4), (.5, .5))
     assert [args[-2:] for args in calls if "tap" in args] == [["200","450"], ["500","200"]]
+
+
+def test_dashboard_voice_to_controller(monkeypatch):
+    from queue import Queue, Empty
+    from time import monotonic
+    from voice import voice_service
+    from voice.recognizer import RecognitionResult
+
+    chunks = Queue()
+
+    class Microphone:
+        def __init__(self, device=None): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def read(self, timeout):
+            try:
+                return chunks.get(timeout=timeout), monotonic()
+            except Empty:
+                return None
+
+    class Recognizer:
+        def __init__(self, *args): pass
+        def feed(self, chunk):
+            return RecognitionResult(chunk, True, 0.9)
+
+    monkeypatch.setattr(voice_service, "Microphone", Microphone)
+    monkeypatch.setattr(voice_service, "Recognizer", Recognizer)
+    with TestClient(app) as client:
+        assert client.post("/api/start").json() == {"listening": True}
+        with client.websocket_connect("/ws") as ws:
+            assert ws.receive_json()["state"]["listening"]
+            chunks.put("valk mid then fireball right bridge")
+            while True:
+                msg = ws.receive_json()
+                if len(msg["history"]) == 3:
+                    break
+            submitted = [e["id"] for e in msg["state"]["voice_events"] if e["type"] == "command"]
+            assert [e["command_id"] for e in msg["history"]] == [submitted[0], submitted[0], submitted[1]]
+            assert msg["history"][-1]["reason"] == "Insufficient elixir"
+        assert client.post("/api/stop").json() == {"listening": False, "paused": True}

@@ -41,11 +41,12 @@ class Recognizer:
 
     def __init__(self, model_path: str | Path, grammar: list[str],
                  samplerate: int = 16000) -> None:
-        from vosk import KaldiRecognizer, Model, SetLogLevel
-        if not Path(model_path).is_dir():
+
+        if not (Path(model_path) / "am").is_dir():
             raise ModelNotFoundError(
                 f"Vosk model not found at {model_path}. Download "
                 "vosk-model-small-en-us-0.15 and extract it there.")
+        from vosk import KaldiRecognizer, Model, SetLogLevel
         SetLogLevel(-1)
         self._model = Model(str(model_path))
         self._rec = KaldiRecognizer(self._model, samplerate, json.dumps(grammar))

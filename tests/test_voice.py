@@ -57,8 +57,10 @@ def test_scenario_output_shape(parser):
     from core.schemas import Command
     r = parser.parse("Drop Valkyrie in the middle, then Fireball the right bridge.",
                      is_final=True, timestamp=12.5, confidence=0.9)
-    assert r.commands == [Command("valkyrie", "middle", 12.5, 0.9),
-                          Command("fireball", "right_bridge", 12.5, 0.9)]
+    assert all(isinstance(c, Command) for c in r.commands)
+    assert [(c.card, c.location, c.timestamp, c.confidence) for c in r.commands] == [
+        ("valkyrie", "middle", 12.5, 0.9), ("fireball", "right_bridge", 12.5, 0.9)]
+    assert len({c.id for c in r.commands}) == 2
 
 
 def test_default_timestamp_is_monotonic(parser):
@@ -328,11 +330,11 @@ def test_service_events_for_dashboard(monkeypatch):
               RecognitionResult("valk middle then fireball right bridge", True, 0.9),
               RecognitionResult("hog hog", True, 0.8),
               RecognitionResult("pause", True)]
-    _run_service(monkeypatch, script)
+    queue, _ = _run_service(monkeypatch, script)
     events = _run_service.events
     cmds = [e for e in events if e["type"] == "command"]
-    assert [(e["id"], e["batch"], e["order"], e["card"]) for e in cmds] == [
-        ("b1-1", "b1", 1, "valkyrie"), ("b1-2", "b1", 2, "fireball")]
+    assert [(e["batch"], e["order"], e["card"]) for e in cmds] == [
+        ("b1", 1, "valkyrie"), ("b1", 2, "fireball")]
     assert all(e["accepted"] for e in cmds)
     assert cmds[0]["speech_end_s"] < cmds[1]["speech_end_s"]
     assert any(e["type"] == "transcript" and not e["final"] for e in events)   # partials shown

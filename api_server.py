@@ -1,10 +1,9 @@
-﻿"""Local mock integration for the existing dashboard. Start via main.py --dashboard."""
+"""Local mock integration for the existing dashboard. Start via main.py --dashboard."""
 import asyncio
-import re
 from collections import deque
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 from time import monotonic
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
@@ -17,8 +16,10 @@ from controller.action_executor import MockActionExecutor
 from controller.command_queue import CommandQueue
 from controller.controller_service import ControllerService
 from core.game_state import GameStateStore
-from core.schemas import ActionResult, Command
+from core.schemas import ActionResult
 from vision.vision_service import publish_mock_state
+from voice.parser import CommandParser
+from voice.voice_service import VoiceService
 
 
 class History:
@@ -26,6 +27,12 @@ class History:
         self.lock = Lock()
         self.items = deque(maxlen=100)
         self.version = 0
+        self.voice_events = deque(maxlen=32)
+
+    def voice_event(self, event):
+        with self.lock:
+            self.voice_events.append(event)
+            self.version += 1
 
     def publish(self, result: ActionResult):
         command = result.command
@@ -40,17 +47,11 @@ class Typed(BaseModel):
     text: str = Field(min_length=1, max_length=250)
 
 
-def parse(text):
-    # Deliberately narrow typed replay grammar. Voice recognition owns natural speech.
-    commands = []
-    for clause in re.split(r"(?:,\s*(?:then\s+)?|\s+(?:and then|then)\s+)", text.lower().strip()):
-        match = re.fullmatch(r"(?:drop |deploy )?(valk(?:yrie)?|fireball) (?:in the |at the )?(middle|mid|right bridge|left bridge)[.!]?", clause.strip())
-        if not match:
-            raise HTTPException(422, "Use a card (Valk or Fireball) and middle, left bridge, or right bridge.")
-        card, zone = match.groups()
-        commands.append(Command("valkyrie" if card.startswith("valk") else card,
-                                "middle" if zone == "mid" else zone.replace(" ", "_"), monotonic()))
-    return commands
+def control(service, action):
+    if action == "pause":
+        service.pause()
+    else:
+        service.commands.resume()
 
 
 @asynccontextmanager
@@ -59,6 +60,8 @@ async def lifespan(app):
     adapter = MockActionExecutor(states)
     service = ControllerService(queue, states, history, adapter)
     app.state.controller = service
+    app.state.voice = None
+    app.state.voice_lock = asyncio.Lock()
     publish_mock_state(states)
     worker = Thread(target=service.run)
     worker.start()
@@ -76,6 +79,7 @@ async def lifespan(app):
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+        await stop_voice()
         service.stop()
         await asyncio.to_thread(worker.join)
 
@@ -86,8 +90,12 @@ app = FastAPI(lifespan=lifespan)
 def snapshot(service):
     with service.commands.lock, service.events.lock:
         state = service.states.latest()
+        voice = app.state.voice
+        listening = bool(voice and voice.ready.is_set() and voice.is_alive() and not voice.error)
         return dict(type="init", version=service.events.version, history=list(service.events.items),
-                    state=dict(mode="controller_mock", elixir=state.elixir, paused=service.commands.paused,
+                    state=dict(listening=listening, voice_error=str(voice.error) if voice and voice.error else None,
+                               voice_events=list(service.events.voice_events), mode="controller_mock",
+                               elixir=state.elixir, paused=service.commands.paused,
                                hand=[dict(slot=c.slot, card_name=c.name, cost=c.cost) for c in state.hand]))
 
 
@@ -99,11 +107,46 @@ def state():
 @app.post("/api/command/stream-demo")
 @app.post("/api/command/text")
 def submit(body: Typed):
-    batch = parse(body.text)
+    parsed = CommandParser().parse(body.text, is_final=True)
+    if parsed.control:
+        control(app.state.controller, parsed.control)
+        return {"ids": [], "control": parsed.control}
+    if parsed.rejected or not parsed.commands:
+        raise HTTPException(422, "; ".join(r.reason for r in parsed.rejected) or "No command recognized")
+    batch = parsed.commands
     queue = app.state.controller.commands
     if not queue.submit_batch(batch):
         raise HTTPException(409, "Controller paused or queue unavailable")
     return {"ids": [c.id for c in batch]}
+
+
+@app.post("/api/start")
+async def start_voice():
+    async with app.state.voice_lock:
+        voice = app.state.voice
+        if voice is None or not voice.is_alive():
+            service = app.state.controller
+            voice = VoiceService(service.commands, Event(), on_event=service.events.voice_event,
+                                 on_control=lambda action: control(service, action))
+            app.state.voice = voice
+            voice.start()
+        await asyncio.to_thread(voice.ready.wait)
+        if voice.error or not voice.is_alive():
+            raise HTTPException(503, str(voice.error or "Voice worker stopped"))
+        return {"listening": True}
+
+
+@app.post("/api/stop")
+async def stop_voice():
+    async with app.state.voice_lock:
+        voice = app.state.voice
+        if voice:
+            voice.stop_event.set()
+            app.state.controller.pause()
+            await asyncio.to_thread(voice.join)
+            app.state.voice = None
+        app.state.controller.pause()
+        return {"listening": False, "paused": True}
 
 
 @app.post("/api/pause")
@@ -127,7 +170,7 @@ async def events(socket: WebSocket):
     try:
         while not disconnected.done():
             payload = snapshot(app.state.controller)
-            key = payload["version"], payload["state"]["paused"]
+            key = payload["version"], payload["state"]["paused"], payload["state"]["listening"], payload["state"]["voice_error"]
             if key != last:
                 await socket.send_json(payload)
                 last = key

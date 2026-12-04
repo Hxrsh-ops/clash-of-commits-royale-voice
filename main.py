@@ -11,7 +11,8 @@ from core.events import EventBus
 from core.game_state import GameStateStore
 from ui.dashboard import display_result
 from vision.vision_service import publish_mock_state
-from voice.voice_service import publish_mock_commands
+from core.schemas import Command
+from time import monotonic
 
 
 def main() -> None:
@@ -23,7 +24,8 @@ def main() -> None:
     worker = Thread(target=controller.run, name="controller")
     worker.start()
     try:
-        publish_mock_commands(commands)
+        commands.submit_batch([Command('valkyrie', 'middle', monotonic()),
+                               Command('fireball', 'right_bridge', monotonic())])
         for _ in range(3):
             try:
                 display_result(events.results.get(timeout=2))

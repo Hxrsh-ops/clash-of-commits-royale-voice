@@ -1,4 +1,4 @@
-﻿# Lexi controller integration
+# Lexi controller integration
 
 Lexi runs a typed replay against a six-elixir simulated arena. The browser uses the React dashboard from feat/harsh (c7eaf6d) and subscribes to /ws/events. The simulated arena appears when the server identifies the mock executor.
 
@@ -20,6 +20,6 @@ Run the same scenario in the terminal with `python main.py`. Run the active test
 
 ## Integration
 
-Member 1 owns voice, Member 2 owns vision, Member 3 owns controller and device integration, and Member 4 owns the dashboard and overlay. The current dashboard entry point uses mock observations and typed input. Live capture, speech, overlay, lobby navigation, physical device testing and hardware latency measurements remain pending.
+Member 1 owns voice, Member 2 owns vision, Member 3 owns controller and device integration, and Member 4 owns the dashboard and overlay. The dashboard accepts typed commands or local Vosk speech against the simulated arena. Install requirements-voice.txt and extract the English Vosk model so models/vosk/am/final.mdl exists. Select **Enable microphone** to start capture and **Stop microphone** to release it and pause. Select **Resume** to accept plays again. Live screen capture, overlay, lobby navigation and physical phone verification remain pending.
 
 See [architecture](docs/architecture.md) for the message contracts. The prototype in legacy/ preserves earlier team work.

@@ -3,12 +3,14 @@
     this.innerHTML = `<main><h1>Lexi · Simulated arena</h1><p class="state">Connecting…</p><ol class="hand"></ol>
       <form><label>Typed command <input value="Valk middle, then Fireball right bridge" required></label>
       <button>Send</button></form><p role="alert"></p><button class="pause">Pause</button>
+      <button class="mic">Enable microphone</button><p class="speech" aria-live="polite"></p>
       <h2>Command history</h2><ol class="events" aria-live="polite"></ol></main>`
     this.querySelector('form').onsubmit = async e => {
       e.preventDefault()
       await this.post('/api/command/text', {text: this.querySelector('input').value})
     }
     this.querySelector('.pause').onclick = () => this.post(this.paused ? '/api/resume' : '/api/pause')
+    this.querySelector('.mic').onclick = () => this.post(this.listening ? '/api/stop' : '/api/start')
     if (!this.hasAttribute('embedded')) this.connect()
   }
   async post(path, body) {
@@ -32,6 +34,10 @@
   render({state,history}) {
     if (!this.querySelector('main')) return
     this.paused = state.paused
+    this.listening = state.listening
+    this.querySelector('.mic').textContent = this.listening ? 'Stop microphone' : 'Enable microphone'
+    const latest = (state.voice_events || []).filter(e => ['transcript','rejected'].includes(e.type) && e.text).at(-1)
+    this.querySelector('.speech').textContent = state.voice_error || (latest ? [latest.text, latest.reason].filter(Boolean).join(' · ') : '')
     this.querySelector('.pause').textContent = this.paused ? 'Resume' : 'Pause'
     this.querySelector('form button').disabled = this.paused
     this.querySelector('.state').textContent = (this.paused ? 'Paused' : 'Ready') + ' · ' + (state.elixir ?? 'Unknown') + ' elixir'
