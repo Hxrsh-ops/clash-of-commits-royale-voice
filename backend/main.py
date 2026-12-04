@@ -447,7 +447,7 @@ async def vision_mjpeg_stream() -> StreamingResponse:
                         b"--frame\r\n"
                         b"Content-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n"
                     )
-            await asyncio.sleep(0.08)
+            await asyncio.sleep(0.03 if source == "scrcpy_mss" else 0.12)
 
     return StreamingResponse(frame_gen(), media_type="multipart/x-mixed-replace; boundary=frame")
 

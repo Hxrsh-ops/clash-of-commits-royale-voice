@@ -218,22 +218,19 @@ def annotate_live_frame_bytes(
     threat_lane: str,
     source: str,
 ) -> bytes | None:
-    """Fast JPEG bytes encoder for MJPEG live broadcast stream."""
+    """Fast JPEG bytes encoder for sharp 30fps MJPEG live broadcast stream."""
     h, w = frame_bgr.shape[:2]
-    target_w = 420
+    target_w = 520
     target_h = int(target_w * h / max(1, w))
     vis = cv2.resize(frame_bgr, (target_w, target_h))
 
-    ax1, ay1 = int(0.05 * target_w), int(0.11 * target_h)
-    ax2, ay2 = int(0.95 * target_w), int(0.73 * target_h)
-    cv2.rectangle(vis, (ax1, ay1), (ax2, ay2), (245, 183, 49), 2)
-    cv2.putText(vis, f"LEXI LIVE [{source}]", (ax1 + 6, ay1 + 16), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (245, 183, 49), 1)
-
     if threat_lane in ("left", "right"):
+        ax1, ay1 = int(0.05 * target_w), int(0.11 * target_h)
+        ax2, ay2 = int(0.95 * target_w), int(0.73 * target_h)
         tx1 = ax1 if threat_lane == "left" else (ax1 + ax2) // 2
         tx2 = (ax1 + ax2) // 2 if threat_lane == "left" else ax2
         cv2.rectangle(vis, (tx1, ay1), (tx2, (ay1 + ay2) // 2), (68, 68, 239), 2)
-        cv2.putText(vis, f"THREAT {threat_lane.upper()}", (tx1 + 8, ay1 + 36), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (68, 68, 239), 2)
+        cv2.putText(vis, f"THREAT {threat_lane.upper()}", (tx1 + 8, ay1 + 28), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (68, 68, 239), 2)
 
-    ok, buf = cv2.imencode(".jpg", vis, [int(cv2.IMWRITE_JPEG_QUALITY), 78])
+    ok, buf = cv2.imencode(".jpg", vis, [int(cv2.IMWRITE_JPEG_QUALITY), 84])
     return buf.tobytes() if ok else None
