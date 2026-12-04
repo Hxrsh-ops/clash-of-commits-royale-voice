@@ -44,7 +44,7 @@ TranscriptCb = Callable[[str, bool, float], None]   # text, is_final, monotonic 
 ControlCb = Callable[[str], None]                    # "pause" | "resume"
 MetricCb = Callable[[str, float], None]              # stage name, milliseconds
 EventCb = Callable[[dict], None]                     # JSON-ready event
-UiCb = Callable[[UiCommand], None]                   # menu / button action
+UiCb = Callable[[UiCommand], object]                 # menu action; may return "rejected"
 
 
 class CommandSink(Protocol):
@@ -158,8 +158,7 @@ class VoiceService(threading.Thread):
                     order += 1
                     if isinstance(action, UiCommand):
                         try:
-                            self.on_ui_command(action)
-                            accepted = True
+                            accepted = self.on_ui_command(action) != "rejected"
                         except Exception:
                             log.exception("on_ui_command failed")
                             accepted = False

@@ -130,10 +130,18 @@ Purchases (buy, gems, offers) are deliberately **not** voice actions.
 UiCommand(action="select_deck", number=2, timestamp=..., confidence=..., id="...")
 ```
 
-Defined in `voice/parser.py` for now. **Needs Member 3:** move it to
-`core/schemas.py` (or agree on a shape) and wire `on_ui_command` to an executor that
-maps each action id to a button position per screen, checking the screen with vision
-first (the `screens` field in `data/ui_actions.json` lists where each action applies).
+Defined in `voice/parser.py`. In the Lexi app (`api_server.py`) both spoken and typed
+UI actions go to `run_ui()`, which executes them with the UI executor and adds them to
+the dashboard history as `UI <action>` (rejected while paused, like card plays):
+
+- `controller/ui_executor.py`: `MockUiExecutor` (default; records "Simulated tap") and
+  `AdbUiExecutor` (taps over ADB, reusing the card adapter's phone calibration).
+- `data/ui_buttons.json`: tap position per action as `[x, y]` fractions of the phone
+  content; numbered actions (deck, chest, emote) have one point per number. All `null`
+  until calibrated on the demo phone. `AdbUiExecutor` refuses any `null` button.
+- Still open (Members 2/3): calibrate the positions, check the current screen with
+  vision before tapping (`screens` in `data/ui_actions.json`), then switch
+  `app.state.ui_executor` to `AdbUiExecutor`.
 
 ### Events (`VoiceService(on_event=...)`)
 
@@ -162,7 +170,8 @@ Any `Ignoring word missing in vocabulary` warning names a word to replace.
 ## Testing
 
 ```
-python -m pytest tests/test_voice.py tests/test_voice_grammar.py tests/test_voice_recorded.py -q
+python -m pytest tests/test_voice.py tests/test_voice_grammar.py tests/test_ui_commands.py tests/test_voice_recorded.py -q
+python main.py --dashboard                          # http://127.0.0.1:8000: type or speak commands
 python -m voice.voice_service                       # live microphone test
 python scripts/record_voice_sample.py valk_mid_fireball_right --expect valkyrie:middle fireball:right_bridge
 python scripts/replay_voice.py tests/fixtures/voice/valk_mid_fireball_right.wav
