@@ -24,8 +24,8 @@ class ControllerService:
         self.mapper = CoordinateMapper()
         self.stop_event = Event()
 
-    def _publish(self, command: Command, success: bool, message: str) -> ActionResult:
-        result = ActionResult(command, success, message, elapsed_ms(command.timestamp))
+    def _publish(self, command: Command, status: str, message: str) -> ActionResult:
+        result = ActionResult(command, status, message, elapsed_ms(command.timestamp))
         self.events.publish(result)
         return result
 
@@ -41,24 +41,25 @@ class ControllerService:
                 dispatched_at = monotonic()
                 dispatch_attempted = True
                 self.executor.dispatch(card, position)
+                self._publish(command, 'dispatched', 'Input dispatched')
             deadline = monotonic() + self.config.verification_timeout_s
             cursor = dispatched_at
             while monotonic() < deadline:
                 if self.commands.paused or self.stop_event.is_set():
-                    return self._publish(command, False, "Action dispatched; verification interrupted")
+                    return self._publish(command, "unconfirmed", "Action dispatched; verification interrupted")
                 after = self.states.wait_after(cursor, min(0.05, max(0, deadline - monotonic())))
                 if after is None:
                     continue
                 cursor = after.timestamp
                 if after.match_active and any(c.slot == card.slot and c.name != card.name for c in after.hand):
-                    return self._publish(command, True, "Action verified by a newer hand observation")
+                    return self._publish(command, "confirmed", "Action verified by a newer hand observation")
             # No retry: an unobserved action may already have been accepted.
             self.pause()
-            return self._publish(command, False, "Dispatch unverified; paused pending state reconciliation")
+            return self._publish(command, "unconfirmed", "Dispatch unverified; paused pending state reconciliation")
         except Exception as exc:
             if dispatch_attempted:
                 self.pause()
-            return self._publish(command, False, str(exc))
+            return self._publish(command, "unconfirmed" if dispatch_attempted else "rejected", str(exc))
 
     def run(self) -> None:
         while not self.stop_event.is_set():
@@ -70,7 +71,7 @@ class ControllerService:
 
     def pause(self) -> None:
         for command in self.commands.pause():
-            self._publish(command, False, "Cancelled by emergency pause")
+            self._publish(command, "rejected", "Cancelled by emergency pause")
 
     def stop(self) -> None:
         self.stop_event.set()

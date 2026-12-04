@@ -97,6 +97,15 @@ class VoiceService(threading.Thread):
 
     def run(self) -> None:
         try:
+            self._listen()
+        except Exception as exc:
+            self.error = exc
+            log.error("Voice stopped: %s", exc)
+        finally:
+            self.ready.set()
+
+    def _listen(self) -> None:
+        try:
             cards, locations = _load("card_aliases.json"), _load("location_aliases.json")
             parser = CommandParser(cards, locations)
             recognizer = Recognizer(self.model_path, build_grammar(cards, locations))
@@ -146,7 +155,7 @@ class VoiceService(threading.Thread):
                     accepted = self.commands.submit(cmd)
                     if not accepted:
                         log.info("Queue rejected %s (paused, full or duplicate)", cmd)
-                    self._emit({"type": "command", "id": f"{batch}-{order}", "batch": batch,
+                    self._emit({"type": "command", "id": cmd.id, "batch": batch,
                                 "order": order, "card": cmd.card, "location": cmd.location,
                                 "speech_end_s": cmd.timestamp, "confidence": cmd.confidence,
                                 "accepted": accepted})

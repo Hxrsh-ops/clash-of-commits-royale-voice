@@ -16,7 +16,7 @@ from core.schemas import Card, Command, GameState
 
 def setup_controller(elixir=6, executor=None):
     states = GameStateStore()
-    states.update(GameState([Card("valkyrie", 0, 4), Card("fireball", 1, 4)], elixir, True, monotonic()))
+    states.update(GameState([Card("valkyrie", 1, 4), Card("fireball", 2, 4)], elixir, True, monotonic()))
     commands, events = CommandQueue(), EventBus()
     adapter = executor or MockActionExecutor(states)
     controller = ControllerService(commands, states, events, adapter,
@@ -26,7 +26,7 @@ def setup_controller(elixir=6, executor=None):
 
 def test_state_is_copied_and_old_frames_are_rejected():
     states = GameStateStore()
-    hand = [Card("valkyrie", 0, 4)]
+    hand = [Card("valkyrie", 1, 4)]
     assert states.update(GameState(hand, 6, True, 10))
     hand.clear()
     snapshot = states.latest()
@@ -43,6 +43,14 @@ def test_sequential_actions_use_updated_elixir():
     assert not result.success
     assert "elixir" in result.message
     assert len(adapter.actions) == 1
+
+
+def test_unknown_elixir_rejects_without_dispatch():
+    controller, _, _, adapter = setup_controller(elixir=None)
+    result = controller.process(Command("valkyrie", "middle", monotonic()))
+    assert result.status == "rejected"
+    assert result.message == "Elixir is unknown"
+    assert not adapter.actions
 
 
 @pytest.mark.parametrize("card,location,age", [
@@ -84,7 +92,7 @@ def test_coordinate_mapping_uses_configured_resolution():
 @pytest.mark.parametrize("active,age", [(False, 0), (True, 1)])
 def test_inactive_or_stale_state_rejects_action(active, age):
     states = GameStateStore()
-    states.update(GameState([Card("valkyrie", 0, 4)], 6, active, monotonic() - age))
+    states.update(GameState([Card("valkyrie", 1, 4)], 6, active, monotonic() - age))
     adapter = MockActionExecutor(states)
     controller = ControllerService(CommandQueue(), states, EventBus(), adapter)
     assert not controller.process(Command("valkyrie", "middle", monotonic())).success
