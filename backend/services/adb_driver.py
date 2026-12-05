@@ -232,31 +232,68 @@ class AdbScrcpyDriver:
             if not self.connected_device:
                 self.last_input_error = "No authorised Android device is connected over ADB."
                 return 0.0
-            # Use persistent ADB shell tap directly on phone coordinates so deployments
-            # ALWAYS hit Clash Royale reliably regardless of desktop window focus/overlap.
-            p_slot_x, p_slot_y = self._screen_to_phone(card_cx, card_cy, cfg)
-            p_arena_x, p_arena_y = self._screen_to_phone(arena_cx, arena_cy, cfg)
-            if self._shell_write(f"input tap {p_slot_x} {p_slot_y}"):
-                time.sleep(0.05)
-                self._shell_write(f"input tap {p_arena_x} {p_arena_y}")
+            # Use direct normalized phone coordinates over persistent binary-LF ADB shell
+            # so deployments ALWAYS hit Clash Royale regardless of scrcpy window position/size.
+            slot_nx, slot_ny = self._normalized_hand_slot(slot_idx, cfg)
+            arena_nx = 0.07 + (max(0.0, min(18.0, tile_x)) / 18.0) * 0.86
+            arena_ny = 0.11 + (max(0.0, min(32.0, tile_y)) / 32.0) * 0.63
+            pw, ph = cfg.phone_size
+            p_slot_x, p_slot_y = int(slot_nx * pw), int(slot_ny * ph)
+            p_arena_x, p_arena_y = int(arena_nx * pw), int(arena_ny * ph)
+            first_tap = f"input tap {p_slot_x} {p_slot_y}"
+            second_tap = f"input tap {p_arena_x} {p_arena_y}"
+            if self._shell_write(first_tap):
+                time.sleep(0.07)
+                if not self._shell_write(second_tap):
+                    try:
+                        fallback = subprocess.run(
+                            [self.adb_path, "-s", self.connected_device, "shell", *second_tap.split()],
+                            capture_output=True, timeout=3,
+                        ) if self.adb_path else None
+                        if fallback and fallback.returncode == 0:
+                            self.last_input_error = None
+                            self.last_input_path = "adb-mixed"
+                        else:
+                            detail = fallback.stderr.decode(errors="replace")[:200] if fallback else "ADB unavailable"
+                            self.last_input_error = f"Card selected but placement tap failed: {detail}"
+                    except (OSError, subprocess.SubprocessError) as exc:
+                        self.last_input_error = f"Card selected but placement tap failed: {exc}"
             elif self.adb_path:
                 try:
-                    subprocess.run(
-                        [self.adb_path, "-s", self.connected_device, "shell", "input", "tap", str(p_slot_x), str(p_slot_y)],
-                        capture_output=True, timeout=3,
-                    )
+                    self.last_input_error = None
+                    select = subprocess.run([self.adb_path, "-s", self.connected_device, "shell", *first_tap.split()], capture_output=True, timeout=3)
+                    if select.returncode:
+                        raise RuntimeError(select.stderr.decode(errors="replace")[:200] or "Card selection tap failed")
                     time.sleep(0.05)
-                    subprocess.run(
-                        [self.adb_path, "-s", self.connected_device, "shell", "input", "tap", str(p_arena_x), str(p_arena_y)],
-                        capture_output=True, timeout=3,
-                    )
+                    place = subprocess.run([self.adb_path, "-s", self.connected_device, "shell", *second_tap.split()], capture_output=True, timeout=3)
+                    if place.returncode:
+                        raise RuntimeError(place.stderr.decode(errors="replace")[:200] or "Arena placement tap failed")
                     self.last_input_path = "adb-one-shot"
+                    self.last_input_error = None
                 except (OSError, subprocess.SubprocessError) as exc:
+                    self.last_input_error = f"ADB tap failed: {exc}"
+                except RuntimeError as exc:
                     self.last_input_error = f"ADB tap failed: {exc}"
             else:
                 self.last_input_error = "ADB shell input is not available."
 
         return round((time.perf_counter() - t0) * 1000, 2)
+
+    @staticmethod
+    def _normalized_hand_slot(slot_idx: int, cfg: CalibrationConfig) -> tuple[float, float]:
+        """Map calibrated desktop hand rectangles back to phone-relative tap points."""
+        idx = min(3, max(0, slot_idx))
+        if cfg.scrcpy_rect and idx < len(cfg.hand_slot_rects):
+            sx, sy, sw, sh = cfg.scrcpy_rect
+            x, y, w, h = cfg.hand_slot_rects[idx]
+            if sw > 0 and sh > 0:
+                nx = (x + w / 2 - sx) / sw
+                ny = (y + h / 2 - sy) / sh
+                if 0.05 <= nx <= 0.95 and 0.70 <= ny <= 0.98:
+                    return round(nx, 4), round(ny, 4)
+        # Typical portrait Clash Royale hand centers; used only when calibration
+        # has no usable scrcpy client rectangle.
+        return (0.305 + idx * 0.19, 0.8925)
 
     def tap_normalized_phone(self, nx: float, ny: float, cfg: CalibrationConfig) -> float:
         """Taps normalized (0..1, 0..1) coordinates directly on the connected Android phone."""
@@ -293,7 +330,9 @@ class AdbScrcpyDriver:
             "nav_tab_events": (0.75, 0.955, "Opened Events tab"),
             "nav_tab_clan": (0.91, 0.955, "Opened Clan/Social tab"),
             "nav_battle": (0.50, 0.825, "Tapped Battle button"),
-            "nav_mode_select": (0.78, 0.825, "Opened Game Mode selector"),
+            # The mode selector is the small button immediately left of Battle.
+            # x=.78 hits the trophy/ladder area on the current Home layout.
+            "nav_mode_select": (0.22, 0.835, "Opened Game Mode selector"),
             "nav_pass_royale": (0.72, 0.20, "Opened Pass Royale"),
             "nav_top_menu": (0.91, 0.125, "Opened Settings/Menu"),
             "nav_ok": (0.65, 0.63, "Tapped OK button"),

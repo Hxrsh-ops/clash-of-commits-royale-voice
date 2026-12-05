@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { Activity, AudioLines, Cpu, Crosshair, Radio, Zap } from 'lucide-react'
+import { Activity, AudioLines, Cpu, Radio, Sparkles, Zap } from 'lucide-react'
 
 function Sparkline({ data, maxVal, color, unit, label, current, detail }) {
   const w = 260
@@ -51,7 +51,9 @@ export default function TelemetryHud({
   latencyHistory,
   metrics,
   latestEvent,
-  screenContext,
+  transcriptDone,
+  transcriptPending,
+  aiReply,
   adbConnected,
 }) {
   const bars = useMemo(() => {
@@ -75,8 +77,6 @@ export default function TelemetryHud({
 
   const lastFps = Math.round(metrics.capture_fps || 0)
   const lastExec = latestEvent ? Number(latestEvent.latency?.exec_ms ?? latestEvent.latency?.total_ms ?? 0).toFixed(1) : '0.0'
-  const pingX = latestEvent ? Math.max(8, Math.min(92, (Number(latestEvent.tile_x ?? 9) / 18) * 100)) : 50
-  const pingY = latestEvent ? Math.max(8, Math.min(92, (Number(latestEvent.tile_y ?? 16) / 32) * 100)) : 50
 
   return (
     <section className="telemetry-column" aria-label="Live LEXI Telemetry">
@@ -84,7 +84,7 @@ export default function TelemetryHud({
         <div className="hud-card-head">
           <span><AudioLines size={12} /> NEURAL VOICE SPECTRUM</span>
           <span className={`hud-badge ${speechActive ? 'active' : voiceArmed ? 'armed' : ''}`}>
-            {speechActive ? 'SPEECH LOCKED' : voiceArmed ? 'PRE-ROLL VAD READY' : 'MIC IDLE'}
+            {speechActive ? 'SPEECH LOCKED' : voiceArmed ? 'MID-SENTENCE STREAMING' : 'MIC IDLE'}
           </span>
         </div>
         <div className="eq-bars" aria-hidden="true">
@@ -97,7 +97,7 @@ export default function TelemetryHud({
           ))}
         </div>
         <div className="hud-card-foot">
-          <span>180–3600 Hz bandpass · 400 ms pre-roll</span>
+          <span>180–3600 Hz bandpass · Rolling 420 ms partial ASR</span>
           <span>Level {Math.round((audioLevel || 0) * 100)}%</span>
         </div>
       </div>
@@ -105,7 +105,7 @@ export default function TelemetryHud({
       <div className="pipeline-strip">
         <div className={`pipe-node ${voiceArmed ? 'live' : ''}`}>
           <Radio size={12} />
-          <span>VAD MIC</span>
+          <span>STREAM MIC</span>
           <b>{speechActive ? 'ACTIVE' : voiceArmed ? 'ARMED' : 'OFF'}</b>
         </div>
         <div className={`pipe-node ${latestEvent ? 'live' : ''}`}>
@@ -121,7 +121,7 @@ export default function TelemetryHud({
         <div className={`pipe-node ${adbConnected ? 'live' : ''}`}>
           <Zap size={12} />
           <span>ADB PIPE</span>
-          <b>{adbConnected ? `${lastExec} ms` : 'OFF'}</b>
+          <b>{adbConnected ? `${lastExec} ms` : 'SIM'}</b>
         </div>
       </div>
 
@@ -146,45 +146,19 @@ export default function TelemetryHud({
         />
       </div>
 
-      <div className="hud-card radar-card">
+      <div className="hud-card clause-card">
         <div className="hud-card-head">
-          <span><Crosshair size={12} /> LIVE 18×32 TAP &amp; ARENA RADAR</span>
-          <span className="hud-badge armed">{String(screenContext || 'home').toUpperCase()}</span>
+          <span><Sparkles size={12} /> MID-SENTENCE CLAUSE ENGINE &amp; AI BRAIN</span>
+          <span className="hud-badge armed">HYBRID LOCAL + GEMINI</span>
         </div>
-        <div className="radar-body">
-          <div className="mini-arena">
-            <div className="arena-river" />
-            <span className="bridge b-left" />
-            <span className="bridge b-right" />
-            <span className="tower t-e-k" />
-            <span className="tower t-e-l" />
-            <span className="tower t-e-r" />
-            <span className="tower t-p-k" />
-            <span className="tower t-p-l" />
-            <span className="tower t-p-r" />
-            {latestEvent && (
-              <span
-                key={latestEvent.event_id}
-                className="tap-ping"
-                style={{ left: `${pingX}%`, top: `${pingY}%` }}
-                title={`${latestEvent.card_name} → ${latestEvent.zone}`}
-              />
-            )}
-          </div>
-          <div className="radar-meta">
-            <div>
-              <small>LAST DISPATCH</small>
-              <strong>{latestEvent ? `${latestEvent.card_name} → ${latestEvent.zone}` : 'Waiting for command…'}</strong>
-            </div>
-            <div>
-              <small>GRID COORDINATE</small>
-              <strong>{latestEvent ? `Tile (${latestEvent.tile_x}, ${latestEvent.tile_y})` : '18 × 32 Grid'}</strong>
-            </div>
-            <div>
-              <small>REASON</small>
-              <p>{latestEvent?.reason || 'Every voice or button tap pings the exact coordinate live.'}</p>
-            </div>
-          </div>
+        <div className="clause-stream">
+          <span className="clause-done">{transcriptDone || 'Ready —'}</span>{' '}
+          <span className="clause-pending">{transcriptPending || 'try: "Deploy giant in the left bridge and then defend right tower"'}</span>
+        </div>
+        {aiReply && <div className="ai-reply"><b>LEXI AI:</b> {aiReply}</div>}
+        <div className="hud-card-foot">
+          <span>Green text = already fired mid-sentence</span>
+          <span>{latestEvent ? `Last: ${latestEvent.card_name} → ${latestEvent.zone}` : 'Idle'}</span>
         </div>
       </div>
     </section>

@@ -16,7 +16,12 @@ import cv2
 import numpy as np
 
 from backend.modules.account_learner import grab_phone_frame_adb
-from backend.modules.calibrator import detect_scrcpy_window, fit_rect_to_phone_aspect
+from backend.modules.calibrator import (
+    detect_scrcpy_window,
+    find_scrcpy_hwnd,
+    fit_rect_to_phone_aspect,
+    grab_window_printwindow,
+)
 
 ScreenContext = Literal["home", "decks", "battle"]
 
@@ -26,12 +31,22 @@ def classify_screen_context(frame_bgr: np.ndarray) -> ScreenContext:
     if h < 100 or w < 80:
         return "home"
     hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)
-    elixir_roi = hsv[int(0.93 * h):int(0.97 * h), int(0.24 * w):int(0.95 * w)]
+    # On portrait phones the elixir meter sits below the four-card row near
+    # the bottom edge. The old 0.93..0.97 strip crossed card art instead.
+    elixir_roi = hsv[int(0.965 * h):int(0.992 * h), int(0.24 * w):int(0.95 * w)]
     if elixir_roi.size:
         purple = cv2.inRange(elixir_roi, np.array([130, 90, 90]), np.array([175, 255, 255]))
         if float(purple.mean() / 255.0) > 0.08:
             return "battle"
-    arena_roi = hsv[int(0.35 * h):int(0.72 * h), int(0.20 * w):int(0.80 * w)]
+    # Detect a battle from the stable card/action band as well as arena colors;
+    # Clash arenas vary widely and many current arenas are mostly stone/sand.
+    hand_roi = hsv[int(0.85 * h):int(0.945 * h), int(0.24 * w):int(0.76 * w)]
+    if hand_roi.size:
+        hand_blue = float(cv2.inRange(hand_roi, np.array([95, 70, 55]), np.array([135, 255, 255])).mean() / 255.0)
+        hand_purple = float(cv2.inRange(hand_roi, np.array([130, 55, 55]), np.array([175, 255, 255])).mean() / 255.0)
+        if hand_blue > 0.10 and hand_purple > 0.035:
+            return "battle"
+    arena_roi = hsv[int(0.15 * h):int(0.72 * h), int(0.20 * w):int(0.80 * w)]
     if arena_roi.size:
         turf = cv2.inRange(arena_roi, np.array([28, 70, 70]), np.array([68, 255, 255]))
         if float(turf.mean() / 255.0) > 0.30:
@@ -42,6 +57,14 @@ def classify_screen_context(frame_bgr: np.ndarray) -> ScreenContext:
         decks_blue = float(cv2.inRange(decks_roi, np.array([95, 110, 120]), np.array([125, 255, 255])).mean() / 255.0)
         battle_blue = float(cv2.inRange(battle_roi, np.array([95, 110, 120]), np.array([125, 255, 255])).mean() / 255.0)
         if decks_blue > 0.34 and decks_blue > battle_blue + 0.04:
+            return "decks"
+    # Also detect the bright blue "Decks" top sub-tab (y=0.09..0.15, x=0.04..0.46)
+    top_decks = hsv[int(0.09 * h):int(0.15 * h), int(0.04 * w):int(0.46 * w)]
+    top_coll = hsv[int(0.09 * h):int(0.15 * h), int(0.52 * w):int(0.94 * w)]
+    if top_decks.size and top_coll.size:
+        td_blue = float(cv2.inRange(top_decks, np.array([95, 120, 140]), np.array([122, 255, 255])).mean() / 255.0)
+        tc_dark = float(cv2.inRange(top_coll, np.array([95, 60, 40]), np.array([130, 220, 140])).mean() / 255.0)
+        if td_blue > 0.35 and tc_dark > 0.25:
             return "decks"
     return "home"
 
@@ -237,7 +260,24 @@ class LiveStreamGrabber:
             frame: np.ndarray | None = None
             src = "none"
             capture_start = time.perf_counter()
-            win = self._get_window()
+            hwnd = find_scrcpy_hwnd("scrcpy") if os.name == "nt" else None
+            # When scrcpy is behind a maximized LEXI window (or minimized), DXGI/MSS
+            # would capture LEXI instead of scrcpy. Use Win32 PrintWindow (DWM texture)
+            # so the live mirror stays 30-60 FPS and crystal clear even when covered!
+            if hwnd is not None:
+                try:
+                    import ctypes
+                    fg = int(ctypes.windll.user32.GetForegroundWindow())
+                except Exception:
+                    fg = 0
+                if fg != hwnd:
+                    pw_frame = grab_window_printwindow(hwnd)
+                    if pw_frame is not None:
+                        frame = pw_frame
+                        src = "scrcpy_window"
+                        self.capture_backend = "dwm_window"
+
+            win = self._get_window() if frame is None else None
             if win is not None:
                 phone_win = fit_rect_to_phone_aspect(win, self._phone_size)
                 wx, wy, ww, wh = phone_win
@@ -295,7 +335,7 @@ class LiveStreamGrabber:
                     frame = crop_to_phone_aspect(frame, self._phone_size)
                 h, w = frame.shape[:2]
                 sample = cv2.cvtColor(cv2.resize(frame, (24, 24), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
-                changed = last_source_sample is None or float(cv2.absdiff(sample, last_source_sample).mean()) >= 1.5
+                changed = last_source_sample is None or float(cv2.absdiff(sample, last_source_sample).mean()) >= 0.5
                 self._record_capture_sample(capture_ms, changed)
                 if changed:
                     last_source_sample = sample
