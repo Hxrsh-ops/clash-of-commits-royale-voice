@@ -20,13 +20,13 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from backend.config import OLLAMA_BASE_URL, OLLAMA_MODEL
+from backend.config import ALLOWED_ORIGINS, MAX_AUDIO_UPLOAD_BYTES, OLLAMA_BASE_URL, OLLAMA_MODEL
 from backend.core.cards import CARD_MAP, ZONES
 from backend.core.coach import generate_coach_report
 from backend.core.gemini_brain import LexiGeminiBrain
@@ -55,29 +55,29 @@ from backend.services.queue_manager import ElixirQueueManager
 
 
 class TextCommandRequest(BaseModel):
-    text: str
+    text: str = Field(max_length=500)
     is_final: bool = True
-    asr_ms: float = 0.0
+    asr_ms: float = Field(default=0.0, ge=0.0, le=60000.0)
     bypass_wake: bool = True
 
 
 class HandSlotRequest(BaseModel):
-    slot: int
-    card_name: str | None = None
+    slot: int = Field(ge=0, le=3)
+    card_name: str | None = Field(default=None, max_length=64)
 
 
 class PlayAtRequest(BaseModel):
-    slot: int
-    tile_x: float
-    tile_y: float
+    slot: int = Field(ge=0, le=3)
+    tile_x: float = Field(ge=0.0, le=18.0)
+    tile_y: float = Field(ge=0.0, le=32.0)
 
 
 class VoiceEngineRequest(BaseModel):
-    engine: str  # "faster_whisper" | "vosk_en_in"
+    engine: str = Field(max_length=40)  # "faster_whisper" | "vosk_en_in"
 
 
 class AiAskRequest(BaseModel):
-    prompt: str
+    prompt: str = Field(min_length=1, max_length=500)
 
 
 class ArenaToggleRequest(BaseModel):
@@ -589,10 +589,25 @@ app = FastAPI(title="LEXI — Clash Royale AI Trainer Engine", version="2.0.0", 
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=ALLOWED_ORIGINS,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"],
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), geolocation=(), microphone=(self)")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; "
+        "script-src 'self'; connect-src 'self' ws: wss:;",
+    )
+    return response
 
 _CARDS_DIR = Path(__file__).resolve().parent.parent / "demo_workspace" / "card_templates"
 if _CARDS_DIR.exists():
@@ -1250,6 +1265,8 @@ async def voice_test_wav(request: Request) -> dict[str, Any]:
     import numpy as np
 
     raw = await request.body()
+    if len(raw) > MAX_AUDIO_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Audio payload exceeds 5 MiB limit.")
     if not raw or len(raw) < 100:
         return {"ok": False, "error": "Empty audio clip"}
     try:

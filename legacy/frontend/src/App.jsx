@@ -704,28 +704,29 @@ export default function App() {
 
   return (
     <div className="lexi-app">
-      <header className="lexi-topbar">
-        <a className="lexi-brand" href="#top" onClick={(e) => { e.preventDefault(); setNav('battle') }}>
-          <span className="lexi-logo"><Zap size={18} fill="currentColor" /></span>
+      <a className="skip-link" href="#top">Skip to main content</a>
+      <header className="lexi-topbar" role="banner">
+        <a className="lexi-brand" href="#top" aria-label="LEXI Home — Live Battle" onClick={(e) => { e.preventDefault(); setNav('battle') }}>
+          <span className="lexi-logo" aria-hidden="true"><Zap size={18} fill="currentColor" /></span>
           <span><strong>LEXI</strong><small>AI Gaming Controller</small></span>
         </a>
 
-        <nav className="lexi-topnav">
-          <button className={nav === 'battle' ? 'active' : ''} onClick={() => setNav('battle')}><Swords size={14} /> Battle</button>
-          <button className={nav === 'commands' ? 'active' : ''} onClick={() => setNav('commands')}><Layers size={14} /> Commands</button>
-          <button className={nav === 'tactics' ? 'active' : ''} onClick={() => setNav('tactics')}><Layers size={14} /> Strategy</button>
-          <button className={nav === 'voice' ? 'active' : ''} onClick={() => setNav('voice')}><Mic size={14} /> Voice</button>
-          <button className={nav === 'analytics' ? 'active' : ''} onClick={() => setNav('analytics')}><BarChart3 size={14} /> Analytics</button>
-          <button className={nav === 'profiles' ? 'active' : ''} onClick={() => setNav('profiles')}><User size={14} /> Profiles</button>
-          <button className={nav === 'settings' ? 'active' : ''} onClick={() => setNav('settings')}><Settings size={14} /> Settings</button>
+        <nav className="lexi-topnav" aria-label="Primary navigation" role="tablist">
+          <button type="button" role="tab" aria-selected={nav === 'battle'} className={nav === 'battle' ? 'active' : ''} onClick={() => setNav('battle')}><Swords size={14} aria-hidden="true" /> Battle</button>
+          <button type="button" role="tab" aria-selected={nav === 'commands'} className={nav === 'commands' ? 'active' : ''} onClick={() => setNav('commands')}><Layers size={14} aria-hidden="true" /> Commands</button>
+          <button type="button" role="tab" aria-selected={nav === 'tactics'} className={nav === 'tactics' ? 'active' : ''} onClick={() => setNav('tactics')}><Layers size={14} aria-hidden="true" /> Strategy</button>
+          <button type="button" role="tab" aria-selected={nav === 'voice'} className={nav === 'voice' ? 'active' : ''} onClick={() => setNav('voice')}><Mic size={14} aria-hidden="true" /> Voice</button>
+          <button type="button" role="tab" aria-selected={nav === 'analytics'} className={nav === 'analytics' ? 'active' : ''} onClick={() => setNav('analytics')}><BarChart3 size={14} aria-hidden="true" /> Analytics</button>
+          <button type="button" role="tab" aria-selected={nav === 'profiles'} className={nav === 'profiles' ? 'active' : ''} onClick={() => setNav('profiles')}><User size={14} aria-hidden="true" /> Profiles</button>
+          <button type="button" role="tab" aria-selected={nav === 'settings'} className={nav === 'settings' ? 'active' : ''} onClick={() => setNav('settings')}><Settings size={14} aria-hidden="true" /> Settings</button>
         </nav>
 
         <div className="lexi-top-right">
-          <button className="btn btn-icon" title={talkBack ? 'Talk-back voice ON' : 'Talk-back voice muted'} onClick={() => setTalkBack((v) => !v)}>
-            {talkBack ? <Volume2 size={15} /> : <VolumeX size={15} />}
+          <button type="button" className="btn btn-icon" aria-label={talkBack ? 'Mute talk-back voice' : 'Enable talk-back voice'} aria-pressed={talkBack} title={talkBack ? 'Talk-back voice ON' : 'Talk-back voice muted'} onClick={() => setTalkBack((v) => !v)}>
+            {talkBack ? <Volume2 size={15} aria-hidden="true" /> : <VolumeX size={15} aria-hidden="true" />}
           </button>
-          <button className="device-pill" onClick={connectPhone} disabled={connectBusy}>
-            <span className={`dot ${gameState?.adb_connected ? 'live' : ''}`} />
+          <button type="button" className="device-pill" aria-label={gameState?.adb_connected ? 'Android device connected via ADB' : 'Connect Android device over ADB'} aria-busy={connectBusy} onClick={connectPhone} disabled={connectBusy}>
+            <span className={`dot ${gameState?.adb_connected ? 'live' : ''}`} aria-hidden="true" />
             <span>
               <strong>{gameState?.adb_connected ? 'Device Connected' : 'Connect Android'}</strong>
               <small>{gameState?.adb_device ? `${gameState.adb_device} · ADB` : (wsConnected ? 'Click to link ADB' : 'Backend offline')}</small>
@@ -735,7 +736,7 @@ export default function App() {
       </header>
 
       <div className="lexi-body">
-        <aside className="lexi-sidebar">
+        <aside className="lexi-sidebar" aria-label="System pipeline and live game objects">
           {nav === 'battle' ? <>
             <section className="pipeline-panel">
               <h2>System Pipeline</h2>
@@ -809,19 +810,19 @@ export default function App() {
               </a>
             </div>
           )}
-          {notice && <div className="error-box">{notice}</div>}
+          {notice && <div className="error-box" role="alert" aria-live="assertive">{notice}</div>}
 
           {nav === 'battle' && (
             <>
               <div className="battle-header">
                 <div className="battle-title">
                   <h1>Live Battle</h1>
-            <span className={`live-chip ${videoLive && stageMode === 'phone' ? '' : 'standby'}`}><span className={`dot ${videoLive && stageMode === 'phone' ? 'live' : ''}`} /> {stageMode === 'arena' ? 'SIMULATION · NOT PHONE' : videoLive ? 'PHONE FRAME RECEIVED' : 'WAITING FOR PHONE FRAME'}</span>
+            <span className={`live-chip ${videoLive && stageMode === 'phone' ? '' : 'standby'}`} role="status" aria-live="polite"><span className={`dot ${videoLive && stageMode === 'phone' ? 'live' : ''}`} aria-hidden="true" /> {stageMode === 'arena' ? 'SIMULATION · NOT PHONE' : videoLive ? 'PHONE FRAME RECEIVED' : 'WAITING FOR PHONE FRAME'}</span>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <div className="stage-switch">
-                    <button className={stageMode === 'phone' ? 'active' : ''} onClick={() => { setStageMode('phone'); if (arena?.active || gameState?.mode !== 'scrcpy_adb') toggleArena(false) }}>Phone Mirror</button>
-                    <button className={stageMode === 'arena' ? 'active' : ''} onClick={() => { setStageMode('arena'); if (!arena?.active) toggleArena(true) }}>Sandbox</button>
+                  <div className="stage-switch" role="group" aria-label="Stage view mode">
+                    <button type="button" aria-pressed={stageMode === 'phone'} className={stageMode === 'phone' ? 'active' : ''} onClick={() => { setStageMode('phone'); if (arena?.active || gameState?.mode !== 'scrcpy_adb') toggleArena(false) }}>Phone Mirror</button>
+                    <button type="button" aria-pressed={stageMode === 'arena'} className={stageMode === 'arena' ? 'active' : ''} onClick={() => { setStageMode('arena'); if (!arena?.active) toggleArena(true) }}>Sandbox</button>
                   </div>
                 </div>
               </div>
@@ -886,7 +887,14 @@ export default function App() {
                         <strong>{elixirVal.toFixed(1)} <span>/ 10</span></strong>
                       )}
                     </div>
-                    <div className="elixir-bar"><i style={{ width: `${gameState?.mode === 'scrcpy_adb' && gameState?.screen_context !== 'battle' ? 0 : Math.min(100, elixirVal * 10)}%` }} /></div>
+                    <div
+                      className="elixir-bar"
+                      role="progressbar"
+                      aria-label="Current Elixir"
+                      aria-valuemin={0}
+                      aria-valuemax={10}
+                      aria-valuenow={Number(elixirVal.toFixed(1))}
+                    ><i style={{ width: `${gameState?.mode === 'scrcpy_adb' && gameState?.screen_context !== 'battle' ? 0 : Math.min(100, elixirVal * 10)}%` }} /></div>
                   </div>
 
                   <div className="glass-card">
@@ -959,8 +967,8 @@ export default function App() {
                     <div className="card-head">
                       <h3><Mic size={15} color="#34d399" /> Live Voice Control</h3>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                        <span className={`voice-status-text ${isVoiceArmed || micConnecting ? '' : 'off'}`}>{micConnecting ? 'Opening microphone…' : isVoiceArmed ? (transcript.speech_active ? 'Speech detected' : 'Listening for commands') : 'Microphone off'}</span>
-                        <button className={`toggle ${isVoiceArmed || micConnecting ? 'on' : ''}`} onClick={toggleVoice} aria-label={isVoiceArmed ? 'Pause microphone' : 'Start microphone'} title={isVoiceArmed ? 'Pause microphone' : 'Start live voice commands'} disabled={micConnecting}><i /></button>
+                        <span className={`voice-status-text ${isVoiceArmed || micConnecting ? '' : 'off'}`} role="status" aria-live="polite">{micConnecting ? 'Opening microphone…' : isVoiceArmed ? (transcript.speech_active ? 'Speech detected' : 'Listening for commands') : 'Microphone off'}</span>
+                        <button type="button" role="switch" aria-checked={isVoiceArmed} className={`toggle ${isVoiceArmed || micConnecting ? 'on' : ''}`} onClick={toggleVoice} aria-label={isVoiceArmed ? 'Pause microphone' : 'Start microphone'} title={isVoiceArmed ? 'Pause microphone' : 'Start live voice commands'} disabled={micConnecting}><i /></button>
                       </div>
                     </div>
 
@@ -970,7 +978,7 @@ export default function App() {
                       ))}
                     </div>
 
-                    <div className="quote-box">
+                    <div className="quote-box" role="status" aria-live="polite" aria-atomic="true">
                       <span>
                         <span className="transcript-label">Live transcript</span>{' '}
                         “<span className="quote-done">{transcriptDone}</span>
