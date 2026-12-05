@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LEXI | Voice-controlled Clash Royale</title>
+<style>
+  :root{--bg:#0b0f14;--card:#121923;--line:#223042;--ink:#e8eef6;--mute:#8da0b5;--acc:#67e3b0;--warn:#f5c451}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,Segoe UI,Roboto,sans-serif}
+  main{max-width:920px;margin:0 auto;padding:40px 20px 80px}
+  h1{font-size:2.4rem;margin:0 0 6px;letter-spacing:-.5px}
+  h2{margin:44px 0 12px;font-size:1.3rem}
+  p{color:var(--mute);margin:8px 0}
+  a{color:var(--acc)}
+  .tag{display:inline-block;border:1px solid var(--line);border-radius:99px;padding:2px 12px;margin:3px 4px 3px 0;font-size:.85rem;color:var(--mute)}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin:12px 0}
+  .notice{border-color:var(--warn);background:#1b1a10}
+  .notice b{color:var(--warn)}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+  code,pre{background:#0a0e13;border:1px solid var(--line);border-radius:8px;font:13px/1.5 ui-monospace,Consolas,monospace}
+  code{padding:1px 6px}
+  pre{padding:14px;overflow:auto;color:#cfe3f5}
+  ol,ul{color:var(--mute);padding-left:22px}
+  li{margin:4px 0}
+  .btn{display:inline-block;background:var(--acc);color:#04130c;font-weight:600;padding:10px 18px;border-radius:8px;text-decoration:none;margin:6px 8px 6px 0;border:0;cursor:pointer;font-size:1rem}
+  .btn.alt{background:transparent;color:var(--ink);border:1px solid var(--line)}
+  #sim{min-height:150px}
+  .w{display:inline-block;margin-right:6px;color:var(--mute)}
+  .w.fired{color:var(--acc);font-weight:600}
+  .ev{margin:6px 0;color:var(--acc);font-family:ui-monospace,Consolas,monospace;font-size:.9rem}
+  table{width:100%;border-collapse:collapse;color:var(--mute);font-size:.95rem}
+  td,th{border-bottom:1px solid var(--line);padding:8px 6px;text-align:left}
+  th{color:var(--ink)}
+</style>
+</head>
+<body>
+<main>
+  <h1>LEXI</h1>
+  <p style="font-size:1.15rem;color:var(--ink)">Play Clash Royale hands-free on a real Android phone, with your voice.</p>
+  <p>Say <i>"deploy giant in the left bridge and then defend right tower"</i>. The giant drops the moment you finish saying "bridge", while you are still talking.</p>
+  <p>
+    <a class="btn" href="https://github.com/Hxrsh-ops/clash-of-commits-royale-voice">Source code</a>
+    <a class="btn alt" href="#run">How to run it</a>
+    <a class="btn alt" href="#demo">Try the streaming demo</a>
+  </p>
+
+  <div class="card notice">
+    <b>Please read: why this page is not the app itself.</b>
+    <p style="color:var(--ink)">LEXI controls a <i>physical phone</i> over USB and listens to a <i>local microphone</i>, so the working product runs on a laptop next to the phone. A cloud server has neither, so this Cloud Run page documents the project, shows how the streaming parser behaves, and lists everything needed to run the real thing in about 10 minutes. Nothing here is missing or broken.</p>
+  </div>
+
+  <h2>What it does</h2>
+  <div class="grid">
+    <div class="card"><b>Streaming voice</b><p>A local Vosk recogniser, locked to game vocabulary, emits partial words every ~100 ms. Commands fire as soon as they are complete, not when the sentence ends.</p></div>
+    <div class="card"><b>Gemini as the brain</b><p>Anything the built-in parser does not know (e.g. "switch to merge tactics") goes to Gemini, which looks at the phone screen and acts in steps.</p></div>
+    <div class="card"><b>Vision-grounded menus</b><p>Gemini maps every button on the current menu screen in the background, so "click cancel" taps the real Cancel button instead of a guessed coordinate.</p></div>
+    <div class="card"><b>Zero-backlog mirror</b><p>Windows DXGI capture over scrcpy, plus a binary WebSocket with one-frame backpressure, so the live view never queues stale frames.</p></div>
+    <div class="card"><b>Elixir queue</b><p>Cards called before you can afford them wait in a queue and deploy the moment elixir is ready. Say "cancel" to clear it.</p></div>
+    <div class="card"><b>Safe by default</b><p>Voice starts disarmed, there is a simulation mode with no phone, and taps are mapped from the scrcpy window to native phone pixels.</p></div>
+  </div>
+
+  <h2 id="demo">Streaming parser demo</h2>
+  <p>Illustrative replay of how LEXI's incremental parser reacts word by word (same behaviour as the real parser, which is covered by tests in the repo).</p>
+  <div class="card">
+    <button class="btn" id="play">Replay sentence</button>
+    <div id="sim"></div>
+  </div>
+
+  <h2 id="run">What you need to run the real app</h2>
+  <table>
+    <tr><th>Requirement</th><th>Details</th></tr>
+    <tr><td>Computer</td><td>Windows 10/11 laptop (DXGI capture; other OS fall back to slower capture)</td></tr>
+    <tr><td>Phone</td><td>Android with USB debugging on, Clash Royale installed, USB cable</td></tr>
+    <tr><td>Tools</td><td>Python 3.11, Node 18+, Android platform-tools (adb), scrcpy</td></tr>
+    <tr><td>Microphone</td><td>Any mic; a close headset mic is recommended for noisy rooms</td></tr>
+    <tr><td>Gemini key</td><td>Optional but recommended: <code>GEMINI_API_KEY</code> in <code>.env</code>. Without it, all built-in voice commands still work</td></tr>
+    <tr><td>Internet</td><td>Only for the game itself and Gemini. Speech recognition and parsing are local</td></tr>
+  </table>
+
+  <div class="card">
+<pre>git clone https://github.com/Hxrsh-ops/clash-of-commits-royale-voice
+cd clash-of-commits-royale-voice
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+cd frontend &amp;&amp; npm install &amp;&amp; cd ..
+copy .env.example .env      # add GEMINI_API_KEY=... (optional)
+.\launch_lexi_app.ps1       # opens http://localhost:3000</pre>
+  </div>
+  <ol>
+    <li>Connect the phone over USB and accept the debugging prompt.</li>
+    <li>Click <b>Connect phone</b> in the control desk, then arm the microphone.</li>
+    <li>Say <i>"open decks"</i>, <i>"click cancel"</i>, <i>"start battle"</i>, then in battle: <i>"deploy giant left bridge and then defend right tower"</i>.</li>
+    <li>No phone? Switch to <b>Simulation mode</b> in the UI to see commands parsed and queued without sending taps.</li>
+  </ol>
+
+  <h2>Verify without a phone</h2>
+  <div class="card">
+<pre>.venv\Scripts\pytest.exe -q      # 21 tests: parser, queue, stream control
+cd frontend &amp;&amp; npm run build    # production UI build</pre>
+  </div>
+
+  <h2>Honest limits</h2>
+  <ul>
+    <li>Gemini calls take a few seconds, so built-in commands and cached menu buttons are instant, while novel requests are slower.</li>
+    <li>Card and threat recognition use screen heuristics, not an official game API. Verify the live state during demos.</li>
+    <li>Restricting speech to game vocabulary makes commands accurate, but off-topic speech near the mic can occasionally be misheard as a command. Use a headset or the wake-word toggle.</li>
+  </ul>
+
+  <h2>Tech stack</h2>
+  <p>
+    <span class="tag">Python</span><span class="tag">FastAPI</span><span class="tag">WebSockets</span><span class="tag">Vosk</span><span class="tag">Gemini API</span>
+    <span class="tag">OpenCV</span><span class="tag">scrcpy</span><span class="tag">ADB</span><span class="tag">DXcam</span>
+    <span class="tag">React</span><span class="tag">Vite</span><span class="tag">Tailwind CSS</span><span class="tag">Ollama (optional)</span>
+    <span class="tag">Google Cloud Run</span>
+  </p>
+</main>
+
+<script>
+  // Illustrative replay of the streaming parser (deploy fires on "bridge", defend fires on "tower").
+  const words = "deploy giant in the left bridge and then defend right tower".split(" ");
+  const fires = {5: "DEPLOY  Giant -> left bridge", 10: "TACTICAL  defend -> right (own side)"};
+  const sim = document.getElementById("sim");
+  let timer;
+  function play(){
+    clearInterval(timer); sim.innerHTML = "<div id='line'></div><div id='log'></div>";
+    const line = document.getElementById("line"), log = document.getElementById("log");
+    let i = 0;
+    timer = setInterval(() => {
+      if (i >= words.length) return clearInterval(timer);
+      const span = document.createElement("span");
+      span.className = "w"; span.textContent = words[i]; line.appendChild(span);
+      if (fires[i]) {
+        span.classList.add("fired");
+        const ev = document.createElement("div");
+        ev.className = "ev"; ev.textContent = "fired at \"" + words[i] + "\"  ->  " + fires[i];
+        log.appendChild(ev);
+      }
+      i++;
+    }, 380);
+  }
+  document.getElementById("play").onclick = play;
+  play();
+</script>
+</body>
+</html>
