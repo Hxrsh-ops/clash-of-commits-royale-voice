@@ -17,13 +17,13 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from backend.config import OLLAMA_BASE_URL, OLLAMA_MODEL
+from backend.config import ALLOWED_ORIGINS, MAX_AUDIO_UPLOAD_BYTES, OLLAMA_BASE_URL, OLLAMA_MODEL
 from backend.core.cards import ZONES
 from backend.core.coach import generate_coach_report
 from backend.core.gemini_brain import LexiGeminiBrain
@@ -49,23 +49,23 @@ from backend.services.queue_manager import ElixirQueueManager
 
 
 class TextCommandRequest(BaseModel):
-    text: str
+    text: str = Field(max_length=500)
     is_final: bool = True
-    asr_ms: float = 0.0
+    asr_ms: float = Field(default=0.0, ge=0.0, le=60000.0)
     bypass_wake: bool = True
 
 
 class VoiceEngineRequest(BaseModel):
-    engine: str  # "faster_whisper" | "vosk_en_in"
+    engine: str = Field(max_length=40)  # "faster_whisper" | "vosk_en_in"
 
 
 class AiAskRequest(BaseModel):
-    prompt: str
+    prompt: str = Field(min_length=1, max_length=500)
 
 
 class StreamSimulateRequest(BaseModel):
-    text: str
-    step_delay_ms: int = 180
+    text: str = Field(min_length=1, max_length=500)
+    step_delay_ms: int = Field(default=180, ge=0, le=2000)
 
 
 class ModeRequest(BaseModel):
@@ -357,10 +357,25 @@ app = FastAPI(title="LEXI — Clash Royale AI Trainer Engine", version="2.0.0", 
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=ALLOWED_ORIGINS,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"],
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), geolocation=(), microphone=(self)")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; "
+        "script-src 'self'; connect-src 'self' ws: wss:;",
+    )
+    return response
 
 _CARDS_DIR = Path(__file__).resolve().parent.parent / "demo_workspace" / "card_templates"
 if _CARDS_DIR.exists():
@@ -445,6 +460,8 @@ async def ai_ask(req: AiAskRequest) -> dict[str, Any]:
 async def voice_transcribe(request: Request) -> dict[str, Any]:
     """Noise-filtered Gemini Audio transcription + instant <15ms fast-path execution."""
     wav_bytes = await request.body()
+    if len(wav_bytes) > MAX_AUDIO_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Audio payload exceeds 5 MiB limit.")
     tr = await asyncio.to_thread(gemini_brain.transcribe_audio_wav, wav_bytes)
     text = (tr.get("text") or "").strip()
     asr_ms = float(tr.get("asr_ms") or 0.0)

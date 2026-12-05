@@ -1,70 +1,42 @@
-# LEXI — Voice-to-Action Clash Royale Controller (PS-AI-01)
+# LEXI — Hands-Free Voice-to-Action Clash Royale Controller
 
-LEXI lets a player play Clash Royale hands-free with natural voice callouts such as
-**"Valk middle, then Fireball right bridge"** or **"deck two"**. Speech is recognised
-fully offline on the laptop, validated against a strict command dictionary, checked
-against the live game state (hand and elixir), and turned into phone input.
+**Live Interactive Cloud Demo:** https://lexi-clash-royale-voice.onrender.com
 
-Project page: https://adheepsatish.github.io/LEXI/
+LEXI is a local-first, low-latency voice and screen controller for Clash Royale built for **hands-free accessibility** and real-time competitive play. It combines streaming speech recognition, incremental mid-sentence command parsing, local OpenCV vision heuristics, an elixir-aware execution queue, and calibrated Android touch injection over scrcpy/ADB.
 
-## Run
+## Problem Statement Alignment
+- **Zero End-of-Sentence Wait:** Streams 100 ms microphone blocks through local Vosk/Faster-Whisper and parses commands incrementally — saying *"deploy giant in the left bridge and then defend right tower"* executes Giant the moment *"bridge"* is spoken, before the second clause finishes.
+- **Zero-Backlog Video Mirror:** Windows DXGI Desktop Duplication (`dxcam`, sub-millisecond capture) with automatic MSS fallback and a binary WebSocket (`/ws/video`) using one-frame browser decode acknowledgements so stale frames never pile up.
+- **Vision & Elixir Queue:** Local OpenCV heuristics track screen context, 4-card hand templates, elixir level, and lane threats. Commands spoken before elixir is ready queue cleanly and fire the instant elixir reaches cost.
+- **Calibrated Physical Phone Control + Interactive Cloud Sandbox:** Maps scrcpy window coordinates to native phone pixels with ADB fallback, plus a full 18×32 interactive Arena Sandbox for testing without a phone.
+- **Optional Local/Vision AI:** Optional Gemini Vision multi-step menu navigation (`GEMINI_API_KEY`) and optional local Ollama post-match review; core voice and gameplay require no paid APIs.
+
+## Accessibility (WCAG 2.1 AA)
+LEXI is designed for hands-free and keyboard-first accessibility:
+- **Hands-Free Voice Control:** Full battle deployment, tactical defense, menu navigation, and queue cancellation by voice, with optional wake-word gating and browser SpeechSynthesis talk-back.
+- **WCAG 2.1 AA Web Control Desk:** Semantic HTML landmarks (`banner`, `navigation`, `main`, `region`), skip-to-content link, `role="tablist"`/`role="tab"` navigation, `role="progressbar"` elixir tracking, `aria-live` polite/assertive regions for transcripts and alerts, keyboard-accessible arena placement, high-contrast `:focus-visible` outlines, and `@media (prefers-reduced-motion: reduce)` / `@media (prefers-contrast: more)` support.
+
+## Security
+See [SECURITY.md](SECURITY.md) for full details:
+- Explicit CORS allowlist (`ALLOWED_ORIGINS` / `LEXI_ALLOWED_ORIGINS`), never wildcard `*`.
+- HTTP security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Content-Security-Policy`) on all responses.
+- Strict Pydantic length/range validation and 5 MiB cap (`HTTP 413`) on audio uploads.
+- Zero hardcoded secrets; microphone starts disarmed and simulation mode blocks physical device taps.
+
+## Quick Start (Windows Local Hardware Mode)
 
 ```powershell
-pip install -r requirements.txt
-# one time: offline speech model (~40 MB) into models/vosk
-python scripts/download_models.py      # or see docs/setup.md
-python main.py --dashboard             # open http://127.0.0.1:8000
+.\launch_lexi_app.ps1
 ```
 
-In the dashboard, type a command or click **Enable microphone** and speak.
-`python main.py` runs a headless mock integration; `python -m pytest tests -q` runs the tests.
-Voice alone: `python -m voice.voice_service`.
+Connect an Android phone with USB debugging enabled and accept the authorization prompt. For manual commands, measured stream metrics, and benchmarks, see [PERFORMANCE_AND_OPERATIONS.md](PERFORMANCE_AND_OPERATIONS.md).
 
-## How it works
+## Testing & Verification
 
+```powershell
+# Backend unit, integration, vision, streaming, and security tests
+.\.venv\Scripts\pytest.exe -q tests/test_smoke.py tests/test_stream_control.py tests/test_vision.py tests/test_integration.py tests/test_security_and_api.py
+
+# Frontend production build
+cd legacy\frontend && npm run build
 ```
-Microphone -> Vosk (offline, game-word grammar) -> command dictionary parser
-           -> ordered Commands  -> CommandQueue -> Controller -> input adapter -> phone
-           -> UI actions        -> UI executor  ------------------------------^
-Screen (scrcpy) -> vision -> latest GameState (hand, elixir) -> Controller validation
-Controller / voice events -> FastAPI + WebSocket -> dashboard
-```
-
-| Module | Folder | Owner |
-|---|---|---|
-| Voice recognition and parsing | `voice/`, `data/*_aliases.json`, `data/command_grammar.json`, `data/ui_actions.json` | Member 1 |
-| Screen capture and game state | `vision/` | Member 2 |
-| Controller, queue, validation, ADB adapters | `controller/`, `core/` | Member 3 |
-| Dashboard, API, overlay | `api_server.py`, `frontend/public/`, `ui/` | Member 4 |
-
-Shared contracts are in `core/schemas.py`. Design brief: [Lexi.md](Lexi.md).
-
-## Voice commands
-
-- **Deploy:** `<card> <area>`, chained with "then" / "and": "hog left then zap right tower".
-  Cards: valkyrie/valk, fireball, hog rider/hog, musketeer/musk, the log/log,
-  skeletons/skelly, ice spirit, cannon, and more. Areas: middle, left/right bridge,
-  left/right back, behind king, left/right tower.
-- **Game UI:** battle, training camp, shop, cards, clan, events, deck N, chest N,
-  open chest, collect, upgrade, ok, play again, back, close, emote N, scroll …
-- **Control:** pause / cancel / stop (clears pending actions), resume.
-- Anything that doesn't match a command pattern ("middle valk", "valk hog middle",
-  chatter) is ignored with a reason, never executed.
-
-Full list: [docs/supported_commands.md](docs/supported_commands.md).
-
-## Status
-
-| Part | State |
-|---|---|
-| Offline voice, command dictionary, UI commands | Working; unit- and integration-tested |
-| Controller (queue, elixir/hand validation, verification, pause) | Working against simulated state |
-| Dashboard and API | Working locally |
-| Vision from the live phone | In progress — simulated hand/elixir in the main app |
-| ADB input for cards and menu buttons | Implemented, disabled until calibrated on the demo phone |
-
-`backend/` contains an alternative LEXI backend (streaming mirror, heuristics vision,
-coach) developed in parallel; `legacy/` holds earlier prototypes.
-
-Speech and vision run locally after setup; the game itself still needs its normal
-network connection. Automated input may carry account risk — use a test account.

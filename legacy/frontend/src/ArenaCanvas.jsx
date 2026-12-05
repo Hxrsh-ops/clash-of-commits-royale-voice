@@ -79,28 +79,41 @@ export default function ArenaCanvas({ arena, gameState, onToggleArena, onToggleA
   const autoPlay = Boolean(arena?.auto_play)
 
   return (
-    <div className="arena-sandbox">
-      <div className="arena-toolbar">
-        <button className={`btn btn-sm ${active ? 'btn-primary' : ''}`} onClick={() => onToggleArena(!active)}>
-          <Play size={12} /> {active ? 'Simulation Running' : 'Start Simulation'}
+    <section className="arena-sandbox" role="region" aria-label="Interactive 18 by 32 Clash Royale Arena Sandbox">
+      <div className="arena-toolbar" role="toolbar" aria-label="Arena simulation controls">
+        <button type="button" aria-pressed={active} className={`btn btn-sm ${active ? 'btn-primary' : ''}`} onClick={() => onToggleArena(!active)}>
+          <Play size={12} aria-hidden="true" /> {active ? 'Simulation Running' : 'Start Simulation'}
         </button>
-        <button className={`btn btn-sm ${autoPlay ? 'btn-primary' : ''}`} disabled={!active} onClick={() => onToggleAutoPlay(!autoPlay)}>
-          <Bot size={12} /> {autoPlay ? 'Simulation AI ON' : 'Simulation AI OFF'}
+        <button type="button" aria-pressed={autoPlay} className={`btn btn-sm ${autoPlay ? 'btn-primary' : ''}`} disabled={!active} onClick={() => onToggleAutoPlay(!autoPlay)}>
+          <Bot size={12} aria-hidden="true" /> {autoPlay ? 'Simulation AI ON' : 'Simulation AI OFF'}
         </button>
-        <button className="btn btn-sm" disabled={!active} onClick={onWave}>
-          <Swords size={12} /> + Wave
+        <button type="button" className="btn btn-sm" aria-label="Spawn enemy wave" disabled={!active} onClick={onWave}>
+          <Swords size={12} aria-hidden="true" /> + Wave
         </button>
-        <button className="btn btn-sm btn-icon" title="Reset Arena" disabled={!active} onClick={onReset}>
-          <RotateCcw size={13} />
+        <button type="button" className="btn btn-sm btn-icon" aria-label="Reset Arena" title="Reset Arena" disabled={!active} onClick={onReset}>
+          <RotateCcw size={13} aria-hidden="true" />
         </button>
       </div>
 
-      <div className="arena-thought">
+      <div className="arena-thought" role="status" aria-live="polite">
         <b>SANDBOX STATE:</b> {arena?.ai_thought || 'Practice only. Start the local simulation to explore card placement; this does not control Clash Royale.'}
       </div>
 
       <div className="arena-canvas-wrap">
-        <canvas ref={canvasRef} width={300} height={410} className={`arena-canvas ${selectedSlot !== null ? 'placement-armed' : ''}`}
+        <canvas
+          ref={canvasRef}
+          width={300}
+          height={410}
+          tabIndex={0}
+          role="img"
+          aria-label="Clash Royale 18 by 32 arena grid. Select a card slot below and click or press Enter to deploy."
+          className={`arena-canvas ${selectedSlot !== null ? 'placement-armed' : ''}`}
+          onKeyDown={(event) => {
+            if ((event.key === 'Enter' || event.key === ' ') && selectedSlot !== null && active) {
+              event.preventDefault()
+              onPlaceAt?.(selectedSlot, 9.0, 20.5)
+            }
+          }}
           onClick={(event) => {
             if (selectedSlot === null || !active) return
             const rect = event.currentTarget.getBoundingClientRect()
@@ -108,26 +121,29 @@ export default function ArenaCanvas({ arena, gameState, onToggleArena, onToggleA
             const y = (event.clientY - rect.top) / rect.height * 32
             if (y < 16) return
             onPlaceAt?.(selectedSlot, x, y)
-          }} />
-        {selectedSlot !== null && <div className="placement-hint">Slot {selectedSlot + 1} selected · click below the river</div>}
+          }}
+        />
+        {selectedSlot !== null && <div className="placement-hint" role="status" aria-live="polite">Slot {selectedSlot + 1} selected · click below the river or press Enter for center</div>}
       </div>
 
       {active && (
-        <div className="hand-cards">
+        <div className="hand-cards" role="group" aria-label="Active 4-card hand">
           {(gameState?.hand || []).slice(0, 4).map((slot) => (
             <button
               key={slot.slot}
               type="button"
+              aria-pressed={selectedSlot === slot.slot}
+              aria-label={`Slot ${slot.slot + 1}: ${slot.card_name}, costs ${slot.elixir_cost} elixir${slot.affordable ? ', ready to deploy' : ', waiting for elixir'}`}
               className={`hand-card ${slot.affordable ? 'affordable' : ''} ${selectedSlot === slot.slot ? 'selected' : ''}`}
               onClick={() => onSelectSlot(slot.slot)}
             >
-              <img src={`/static/cards/${encodeURIComponent(slot.card_name)}.png`} alt="" onError={(e) => { e.currentTarget.style.visibility = 'hidden' }} />
-              <span className="card-cost">{slot.elixir_cost}</span>
+              <img src={`/static/cards/${encodeURIComponent(slot.card_name)}.png`} alt="" aria-hidden="true" onError={(e) => { e.currentTarget.style.visibility = 'hidden' }} />
+              <span className="card-cost" aria-hidden="true">{slot.elixir_cost}</span>
               <span className="card-name">{slot.card_name}</span>
             </button>
           ))}
         </div>
       )}
-    </div>
+    </section>
   )
 }

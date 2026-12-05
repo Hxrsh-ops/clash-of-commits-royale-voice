@@ -1,3 +1,23 @@
-﻿<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Lexi controller</title>
-<style>body{background:#0b101b;color:#eee;font:16px/1.55 system-ui;margin:2rem auto;padding:0 1rem;max-width:44rem}input,button{padding:.5rem;font:inherit}input{width:min(26rem,75vw)}button{cursor:pointer}</style>
-<controller-demo></controller-demo><script type="module" src="/controller-demo.js"></script></html>
+﻿<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="LEXI voice-to-action Clash Royale mock controller dashboard.">
+  <title>LEXI Controller</title>
+  <style>
+    body{background:#0b101b;color:#f1f5f9;font:16px/1.55 system-ui,sans-serif;margin:2rem auto;padding:0 1rem;max-width:44rem}
+    input,button{padding:.5rem;font:inherit}
+    input{width:min(26rem,75vw)}
+    button{cursor:pointer}
+    :focus-visible{outline:2px solid #67e3b0;outline-offset:2px}
+    @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+  </style>
+</head>
+<body>
+  <main id="main-content" aria-label="LEXI Mock Controller">
+    <controller-demo></controller-demo>
+  </main>
+  <script type="module" src="/controller-demo.js"></script>
+</body>
+</html>
