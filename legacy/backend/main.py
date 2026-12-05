@@ -545,33 +545,44 @@ async def _background_tick() -> None:
         )
 
 
+CLOUD_DEMO = os.getenv("LEXI_CLOUD_DEMO", "").strip().lower() in ("1", "true", "yes")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]
-    global event_loop
+    global event_loop, _user_forced_simulation
     event_loop = asyncio.get_running_loop()
-    dev = adb_driver.check_device()
-    stream_grabber.set_adb(adb_driver.adb_path, dev)
-    stream_grabber.start()
-    if dev:
-        vision_engine.mode = "scrcpy_adb"
-        psize = adb_driver.get_phone_size()
-        if psize:
-            vision_engine.calibration.phone_size = psize
-            stream_grabber.set_phone_size(psize)
+    if CLOUD_DEMO:
+        _user_forced_simulation = True
+        vision_engine.mode = "simulation"
+        arena_sandbox.active = True
+        arena_sandbox.reset()
+    else:
+        dev = adb_driver.check_device()
+        stream_grabber.set_adb(adb_driver.adb_path, dev)
+        stream_grabber.start()
+        if dev:
+            vision_engine.mode = "scrcpy_adb"
+            psize = adb_driver.get_phone_size()
+            if psize:
+                vision_engine.calibration.phone_size = psize
+                stream_grabber.set_phone_size(psize)
     task = asyncio.create_task(_background_tick())
-    # Pre-warm Faster-Whisper tiny.en silently in background so first voice command is instant
-    def _silent_warmup() -> None:
-        try:
-            _get_stream_whisper()
-        except Exception:
-            pass
-    threading.Thread(target=_silent_warmup, daemon=True, name="lexi-whisper-warmup").start()
+    if not CLOUD_DEMO:
+        # Pre-warm Faster-Whisper tiny.en silently in background so first voice command is instant
+        def _silent_warmup() -> None:
+            try:
+                _get_stream_whisper()
+            except Exception:
+                pass
+        threading.Thread(target=_silent_warmup, daemon=True, name="lexi-whisper-warmup").start()
     try:
         yield
     finally:
         task.cancel()
-        stream_grabber.stop()
-        voice_engine.stop()
+        if not CLOUD_DEMO:
+            stream_grabber.stop()
+            voice_engine.stop()
 
 
 app = FastAPI(title="LEXI — Clash Royale AI Trainer Engine", version="2.0.0", lifespan=lifespan)
@@ -603,6 +614,7 @@ def health() -> dict[str, Any]:
         "gemini_live": gemini_brain.live_connected,
         "gemini_vision_model": gemini_brain.vision_model,
         "ui_map": ui_navigator.snapshot(),
+        "cloud_demo": CLOUD_DEMO,
     }
 
 
@@ -1405,3 +1417,8 @@ async def mic_stream_ws(websocket: WebSocket) -> None:
     finally:
         live_transcript_state["speech_active"] = False
         live_transcript_state["audio_level"] = 0.0
+
+
+_FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+if _FRONTEND_DIST.exists():
+    app.mount("/", StaticFiles(directory=str(_FRONTEND_DIST), html=True), name="frontend")

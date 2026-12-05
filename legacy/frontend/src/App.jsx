@@ -171,6 +171,7 @@ export default function App() {
   const [micTestRes, setMicTestRes] = useState(null)
   const [flashKey, setFlashKey] = useState('')
   const [notice, setNotice] = useState('')
+  const [cloudDemo, setCloudDemo] = useState(false)
 
   const wsRef = useRef(null)
   const commandInputRef = useRef(null)
@@ -294,6 +295,12 @@ export default function App() {
       setNotice('Backend update required: run .\\launch_lexi_app.ps1 from E:\\ANTIGRAVITY\\VIT HACKATHON to restart the matching LEXI server, then refresh this app.')
     })
     fetch('/api/voice/status').then((r) => r.json()).then((d) => setAsrInfo(d.asr)).catch(() => {})
+    fetch('/api/health').then((r) => r.json()).then((d) => {
+      if (d?.cloud_demo) {
+        setCloudDemo(true)
+        setStageMode('arena')
+      }
+    }).catch(() => {})
     const poll = () => fetch('/api/diagnostics/stream').then((r) => r.json()).then((d) => {
       setMetrics(d)
       setFpsHistory((prev) => [...prev.slice(-29), Number(d.capture_fps || 0)])
@@ -767,6 +774,41 @@ export default function App() {
         </aside>
 
         <main className="lexi-main" id="top">
+          {cloudDemo && (
+            <div style={{
+              background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.14), rgba(99, 102, 241, 0.14))',
+              border: '1px solid rgba(103, 227, 176, 0.42)',
+              borderRadius: 12,
+              padding: '12px 16px',
+              marginBottom: 14,
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              fontSize: 13,
+              lineHeight: 1.5,
+            }}>
+              <div style={{ maxWidth: 820 }}>
+                <strong style={{ color: '#67e3b0', display: 'block', marginBottom: 2 }}>
+                  LIVE CLOUD DEMO — Real LEXI FastAPI Engine + Interactive 18×32 Arena Sandbox
+                </strong>
+                <span style={{ color: '#cbd5e1' }}>
+                  Test real incremental command parsing, elixir queueing, tactics, and custom macros right here (try typing <code>deploy giant left bridge and then defend right tower</code>).{' '}
+                  <strong style={{ color: '#f8fafc' }}>Physical Android phone control runs locally on Windows</strong> because it needs a USB-connected Android phone (USB Debugging), <code>adb</code>, <code>scrcpy</code>, Windows DXGI capture (<code>dxcam</code>), local Faster-Whisper/Vosk mic, and optional <code>GEMINI_API_KEY</code> via <code>.\launch_lexi_app.ps1</code>.
+                </span>
+              </div>
+              <a
+                href="https://github.com/Hxrsh-ops/clash-of-commits-royale-voice"
+                target="_blank"
+                rel="noreferrer"
+                className="btn btn-primary btn-sm"
+                style={{ textDecoration: 'none', whiteSpace: 'nowrap' }}
+              >
+                GitHub Setup Guide
+              </a>
+            </div>
+          )}
           {notice && <div className="error-box">{notice}</div>}
 
           {nav === 'battle' && (
