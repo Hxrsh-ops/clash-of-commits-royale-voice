@@ -15,3 +15,7 @@ cryptography>=43.0.0
 python-docx>=1.1.2
 pypdf>=5.0.0
 openpyxl>=3.1.5
+
+# Lexi main app (main.py / api_server.py) - voice parser, dashboard tests
+rapidfuzz>=3.0
+opentelemetry-api<1.46  # newer versions crash FastAPI TestClient (get_logger TypeError)

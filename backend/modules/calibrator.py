@@ -36,128 +36,6 @@ def detect_scrcpy_window(title_hint: str = "scrcpy") -> tuple[int, int, int, int
         return None
 
 
-def find_scrcpy_hwnd(title_hint: str = "scrcpy") -> int | None:
-    """Return Win32 HWND for the scrcpy window (even if occluded behind LEXI or minimized)."""
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        user32 = ctypes.windll.user32
-        found: list[int] = []
-
-        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-        def _enum_cb(hwnd: int, _lparam: int) -> bool:
-            if not user32.IsWindowVisible(hwnd):
-                return True
-            length = user32.GetWindowTextLengthW(hwnd)
-            if length <= 0:
-                return True
-            buf = ctypes.create_unicode_buffer(length + 1)
-            user32.GetWindowTextW(hwnd, buf, length + 1)
-            if title_hint.lower() in buf.value.lower():
-                found.append(int(hwnd))
-                return False
-            return True
-
-        user32.EnumWindows(_enum_cb, 0)
-        return found[0] if found else None
-    except Exception:
-        return None
-
-
-def grab_window_printwindow(hwnd: int) -> np.ndarray | None:
-    """
-    Capture a Win32 window's own DWM GPU texture via PrintWindow(PW_RENDERFULLCONTENT).
-    Works even when scrcpy is completely behind a maximized LEXI window!
-    Automatically un-minimizes silently (SW_SHOWNOACTIVATE) if minimized.
-    """
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        user32 = ctypes.windll.user32
-        gdi32 = ctypes.windll.gdi32
-
-        # Avoid SetWindowPos on every captured frame: even a no-op can trigger
-        # compositor work and drag the PrintWindow fallback well below target FPS.
-        HWND_NOTOPMOST = -2
-        HWND_BOTTOM = 1
-        SWP_FLAGS = 0x0001 | 0x0002 | 0x0010  # SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
-        GWL_EXSTYLE = -20
-        WS_EX_TOPMOST = 0x00000008
-        get_style = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
-        if get_style(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST:
-            user32.SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_FLAGS)
-
-        # If user minimized scrcpy, restore silently at the VERY BOTTOM behind all windows
-        if user32.IsIconic(hwnd):
-            user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
-            user32.SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_FLAGS)
-
-        rect = wintypes.RECT()
-        if not user32.GetClientRect(hwnd, ctypes.byref(rect)):
-            return None
-        w = int(rect.right - rect.left)
-        h = int(rect.bottom - rect.top)
-        if w < 80 or h < 120:
-            return None
-
-        hwnd_dc = user32.GetWindowDC(hwnd)
-        if not hwnd_dc:
-            return None
-        mem_dc = gdi32.CreateCompatibleDC(hwnd_dc)
-        bmp = gdi32.CreateCompatibleBitmap(hwnd_dc, w, h)
-        old_obj = gdi32.SelectObject(mem_dc, bmp)
-        try:
-            # PW_CLIENTONLY (1) | PW_RENDERFULLCONTENT (2) = 3
-            ok = user32.PrintWindow(hwnd, mem_dc, 3)
-            if not ok:
-                ok = user32.PrintWindow(hwnd, mem_dc, 2)
-            if not ok:
-                return None
-
-            class BITMAPINFOHEADER(ctypes.Structure):
-                _fields_ = [
-                    ("biSize", wintypes.DWORD),
-                    ("biWidth", wintypes.LONG),
-                    ("biHeight", wintypes.LONG),
-                    ("biPlanes", wintypes.WORD),
-                    ("biBitCount", wintypes.WORD),
-                    ("biCompression", wintypes.DWORD),
-                    ("biSizeImage", wintypes.DWORD),
-                    ("biXPelsPerMeter", wintypes.LONG),
-                    ("biYPelsPerMeter", wintypes.LONG),
-                    ("biClrUsed", wintypes.DWORD),
-                    ("biClrImportant", wintypes.DWORD),
-                ]
-
-            bmi = BITMAPINFOHEADER()
-            bmi.biSize = ctypes.sizeof(BITMAPINFOHEADER)
-            bmi.biWidth = w
-            bmi.biHeight = -h  # top-down DIB
-            bmi.biPlanes = 1
-            bmi.biBitCount = 32
-            bmi.biCompression = 0  # BI_RGB
-
-            buf = ctypes.create_string_buffer(w * h * 4)
-            lines = gdi32.GetDIBits(mem_dc, bmp, 0, h, buf, ctypes.byref(bmi), 0)
-            if lines != h:
-                return None
-            arr = np.frombuffer(buf, dtype=np.uint8).reshape((h, w, 4))
-            bgr = arr[:, :, :3].copy()
-            # Reject all-black frames if GPU surface wasn't ready
-            if float(bgr.mean()) < 1.0:
-                return None
-            return bgr
-        finally:
-            gdi32.SelectObject(mem_dc, old_obj)
-            gdi32.DeleteObject(bmp)
-            gdi32.DeleteDC(mem_dc)
-            user32.ReleaseDC(hwnd, hwnd_dc)
-    except Exception:
-        return None
-
-
 def fit_rect_to_phone_aspect(
     win_rect: tuple[int, int, int, int],
     phone_size: tuple[int, int] | None = None,
@@ -192,15 +70,13 @@ def build_proportional_calibration(
     )
     elixir_bar_rect = (
         int(wx + 0.24 * ww),
-        int(wy + 0.965 * wh),
+        int(wy + 0.935 * wh),
         int(0.71 * ww),
-        max(12, int(0.027 * wh)),
+        max(12, int(0.025 * wh)),
     )
-    # Four hand cards sit together in the lower third of a portrait capture.
-    # Keep calibration geometry aligned with VisionEngine's hand recognizer.
     slot_w = int(0.17 * ww)
-    slot_h = int(0.085 * wh)
-    slot_y = int(wy + 0.85 * wh)
+    slot_h = int(0.13 * wh)
+    slot_y = int(wy + 0.77 * wh)
     hand_slot_rects = [
         (int(wx + (0.22 + i * 0.19) * ww), slot_y, slot_w, slot_h)
         for i in range(4)

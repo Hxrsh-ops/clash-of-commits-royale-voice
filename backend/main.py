@@ -11,11 +11,8 @@ Coordinates:
 from __future__ import annotations
 
 import asyncio
-import os
 import struct
-import threading
 import time
-import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -27,22 +24,19 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from backend.config import OLLAMA_BASE_URL, OLLAMA_MODEL
-from backend.core.cards import CARD_MAP, ZONES
+from backend.core.cards import ZONES
 from backend.core.coach import generate_coach_report
 from backend.core.gemini_brain import LexiGeminiBrain
-from backend.core.gpu_asr import gpu_whisper
 from backend.core.incremental_parser import IncrementalCommandParser
 from backend.core.knowledge_base import knowledge
-from backend.core.ui_navigator import UiNavigator
-from backend.core.models import CalibrationConfig, ExecutionEvent, LatencyBreakdown, ParsedClause
-from backend.core.voice_stream import AlwaysOnVoiceEngine, list_input_devices, _speech_threshold
+from backend.core.models import CalibrationConfig, ExecutionEvent, LatencyBreakdown
+from backend.core.voice_stream import AlwaysOnVoiceEngine, list_input_devices
 from backend.modules.account_learner import (
     annotate_live_frame_b64,
     grab_scrcpy_or_adb_frame,
     load_learned_profile,
     scan_account_from_frame,
 )
-from backend.modules.arena_sim import DirectArenaSandbox
 from backend.modules.calibrator import (
     build_proportional_calibration,
     detect_scrcpy_window,
@@ -61,41 +55,12 @@ class TextCommandRequest(BaseModel):
     bypass_wake: bool = True
 
 
-class HandSlotRequest(BaseModel):
-    slot: int
-    card_name: str | None = None
-
-
-class PlayAtRequest(BaseModel):
-    slot: int
-    tile_x: float
-    tile_y: float
-
-
 class VoiceEngineRequest(BaseModel):
     engine: str  # "faster_whisper" | "vosk_en_in"
 
 
 class AiAskRequest(BaseModel):
     prompt: str
-
-
-class ArenaToggleRequest(BaseModel):
-    active: bool
-
-
-class ArenaAutoPlayRequest(BaseModel):
-    auto_play: bool
-
-
-class ArenaWaveRequest(BaseModel):
-    lane: str | None = None
-
-
-class CustomMacroRequest(BaseModel):
-    phrase: str
-    command: str
-    description: str = ""
 
 
 class StreamSimulateRequest(BaseModel):
@@ -136,8 +101,6 @@ queue_manager = ElixirQueueManager(vision_engine, adb_driver)
 parser = IncrementalCommandParser()
 ws_clients: set[WebSocket] = set()
 event_loop: asyncio.AbstractEventLoop | None = None
-_latest_game_state = None
-_latest_vision_ms = 0.0
 
 live_transcript_state: dict[str, Any] = {
     "raw_text": "",
@@ -159,154 +122,34 @@ async def broadcast(payload: dict[str, Any]) -> None:
         ws_clients.discard(ws)
 
 
-_MODE_NAMES = ("merge tactics", "trophy road", "ladder", "2v2", "draft", "classic challenge", "grand challenge", "party mode", "touchdown", "duel")
-
-
-_CUSTOM_MACROS_FILE = Path(__file__).resolve().parent.parent / "custom_commands.json"
-
-
-def _load_custom_macros() -> list[dict[str, str]]:
-    if _CUSTOM_MACROS_FILE.exists():
-        try:
-            data = json.loads(_CUSTOM_MACROS_FILE.read_text(encoding="utf-8"))
-            if isinstance(data, list):
-                return data
-        except Exception:
-            pass
-    return []
-
-
-def _save_custom_macros(macros: list[dict[str, str]]) -> None:
-    _CUSTOM_MACROS_FILE.write_text(json.dumps(macros, indent=2), encoding="utf-8")
-
-
-_custom_macros: list[dict[str, str]] = _load_custom_macros()
-
-
-def _expand_custom_macro(text: str) -> str:
-    low = text.strip().lower()
-    for m in _custom_macros:
-        phrase = str(m.get("phrase", "")).strip().lower()
-        if phrase and (low == phrase or phrase in low):
-            return str(m.get("command", text))
-    return text
-
-
 def process_transcript_text(
     text: str,
     is_final: bool = True,
     asr_ms: float = 0.0,
     bypass_wake: bool = False,
-    flush: bool = False,
 ) -> list[dict[str, Any]]:
-    text = _expand_custom_macro(text)
     live_transcript_state["raw_text"] = text
     live_transcript_state["is_final"] = is_final
-    clauses = parser.feed_partial(text, is_final=is_final, bypass_wake=bypass_wake, flush=flush)
+    clauses = parser.feed_partial(text, is_final=is_final, bypass_wake=bypass_wake)
     live_transcript_state["consumed_len"] = parser.consumed_len
 
-    # Vision runs on the background tick. Never make the microphone/ASR thread
-    # wait for OCR or frame analysis before it can dispatch a parsed command.
-    state, vision_ms = _latest_game_state, 0.0
-    if state is None:
-        state, vision_ms = vision_engine.step_and_read(
-            adb_connected=adb_driver.connected_device is not None,
-            adb_device=adb_driver.connected_device,
-            latest_frame=stream_grabber.latest_frame,
-            screen_context=stream_grabber.screen_context,
-            stream_source=stream_grabber.source,
-            stream_fps=stream_grabber.fps,
-        )
+    state, vision_ms = vision_engine.step_and_read(
+        adb_connected=adb_driver.connected_device is not None,
+        adb_device=adb_driver.connected_device,
+        latest_frame=stream_grabber.latest_frame,
+        screen_context=stream_grabber.screen_context,
+        stream_source=stream_grabber.source,
+        stream_fps=stream_grabber.fps,
+    )
     events_out: list[dict[str, Any]] = []
     for cl in clauses:
         ev = queue_manager.submit_clause(cl, state, vision_ms=vision_ms, asr_ms=asr_ms)
-        if arena_sandbox.active and ev.status == "executed" and ev.card_name not in ("MENU", "LEXI", "LEXI AI", "QUEUE", "AI TAP", "AI MENU"):
-            arena_sandbox.spawn_unit("player", ev.card_name, ev.tile_x, ev.tile_y)
         events_out.append(ev.model_dump())
     return events_out
 
 
-_agent_lock = threading.Lock()
-
-
-def start_agent(goal: str) -> ExecutionEvent:
-    """Run Gemini's see->act loop in the background so voice never blocks. Returns an immediate 'working' event."""
-    import uuid
-
-    def _event(status: str, reason: str, exec_ms: float = 0.0) -> ExecutionEvent:
-        ev = ExecutionEvent(
-            event_id=uuid.uuid4().hex[:8],
-            timestamp=time.time(),
-            status=status,
-            card_name="LEXI AI",
-            elixir_cost=0,
-            zone="agent",
-            tile_x=9.0,
-            tile_y=16.0,
-            raw_clause=goal,
-            reason=reason,
-            latency=LatencyBreakdown(exec_ms=exec_ms, total_ms=exec_ms),
-        )
-        queue_manager.history.append(ev)
-        return ev
-
-    if not gemini_brain.configured:
-        return _event("ignored", "Gemini key missing: only built-in commands work")
-    if not _agent_lock.acquire(blocking=False):
-        return _event("ignored", "LEXI AI is still busy with the previous request")
-
-    working = _event("queued", f"LEXI AI working on: {goal}")
-
-    def _work() -> None:
-        try:
-            res = gemini_brain.run_agent(goal)
-            final = _event(
-                "executed" if res.get("ok") else "error",
-                res.get("reply") or res.get("error") or "No result",
-                float(res.get("latency_ms") or 0.0),
-            )
-            if event_loop and event_loop.is_running():
-                asyncio.run_coroutine_threadsafe(
-                    broadcast({"type": "transcript", "transcript": dict(live_transcript_state), "events": [final.model_dump()], "ai_reply": final.reason}),
-                    event_loop,
-                )
-        finally:
-            _agent_lock.release()
-
-    threading.Thread(target=_work, daemon=True).start()
-    return working
-
-
-_flush_handle: asyncio.TimerHandle | None = None
-_utterance_events = 0
-
-
-def _do_flush(text: str) -> None:
-    """No new ASR word for ~200 ms: stop holding an ambiguous trailing 'left'/'right' and fire it."""
-    events = process_transcript_text(text, is_final=False, flush=True)
-    global _utterance_events
-    _utterance_events += len(events)
-    if events:
-        asyncio.ensure_future(broadcast({"type": "transcript", "transcript": dict(live_transcript_state), "events": events}))
-
-
-def _schedule_flush(text: str, is_final: bool) -> None:
-    global _flush_handle
-    if _flush_handle is not None:
-        _flush_handle.cancel()
-        _flush_handle = None
-    if not is_final and event_loop:
-        _flush_handle = event_loop.call_later(0.2, _do_flush, text)
-
-
 def _voice_on_partial(text: str, is_final: bool, asr_ms: float) -> None:
-    global _utterance_events
     events = process_transcript_text(text, is_final=is_final, asr_ms=asr_ms)
-    _utterance_events += len(events)
-    if event_loop and event_loop.is_running():
-        event_loop.call_soon_threadsafe(_schedule_flush, text, is_final)
-    if is_final:
-        _utterance_events = 0
     if event_loop and event_loop.is_running():
         asyncio.run_coroutine_threadsafe(
             broadcast(
@@ -422,38 +265,10 @@ gemini_brain = LexiGeminiBrain(
 )
 
 
-ui_navigator = UiNavigator(
-    map_frame=gemini_brain.map_ui,
-    get_frame=lambda: stream_grabber.latest_frame,
-)
-
-_INTENT_QUERY = {
-    "nav_dialog_cancel": "cancel",
-    "nav_ok": "ok",
-    "nav_play_again": "play again",
-    "nav_battle": "battle",
-    "nav_mode_select": "game mode",
-    "nav_pass_royale": "pass royale",
-    "nav_top_menu": "menu settings",
-}
-
-
-def _ui_resolve(clause: Any) -> tuple[float, float, str] | None:
-    query = _INTENT_QUERY.get(clause.intent or "")
-    if not query:
-        return None
-    el = ui_navigator.find(query)
-    return (el.nx, el.ny, f"Tapped {el.label or query}") if el else None
-
-
-queue_manager.ui_resolver = _ui_resolve
-arena_sandbox = DirectArenaSandbox()
-
 _user_forced_simulation = False
 
 
 async def _background_tick() -> None:
-    global _latest_game_state, _latest_vision_ms
     adb_check_counter = 0
     while True:
         await asyncio.sleep(0.08)
@@ -477,33 +292,7 @@ async def _background_tick() -> None:
             stream_source=stream_grabber.source,
             stream_fps=stream_grabber.fps,
         )
-        _latest_game_state, _latest_vision_ms = state, vision_ms
-        if (adb_check_counter % 5 == 0 and vision_engine.mode == "scrcpy_adb"
-                and gemini_brain.configured and os.getenv("LEXI_ENABLE_CLOUD_UI_MAP", "0") == "1"):
-            ui_navigator.tick(in_battle=(state.screen_context == "battle"))
         fired = queue_manager.tick_queue(state, vision_ms=vision_ms)
-        if arena_sandbox.active:
-            for fev in fired:
-                if fev.status == "executed" and fev.card_name not in ("MENU", "LEXI", "LEXI AI", "QUEUE"):
-                    arena_sandbox.spawn_unit("player", fev.card_name, fev.tile_x, fev.tile_y)
-            ai_move = arena_sandbox.step(vision_engine)
-            if ai_move:
-                import uuid as _uuid
-                ai_ev = ExecutionEvent(
-                    event_id=_uuid.uuid4().hex[:8],
-                    timestamp=time.time(),
-                    status="executed",
-                    card_name=ai_move["card"],
-                    elixir_cost=0,
-                    zone=ai_move["zone"],
-                    tile_x=ai_move["tx"],
-                    tile_y=ai_move["ty"],
-                    raw_clause="autonomous ai",
-                    reason=f"Autonomous LEXI: {ai_move['reason']}",
-                    latency=LatencyBreakdown(parse_ms=0.3, exec_ms=0.2, total_ms=0.5),
-                )
-                queue_manager.history.append(ai_ev)
-                fired.append(ai_ev)
         if fired:
             state, _ = vision_engine.step_and_read(
                 adb_connected=adb_driver.connected_device is not None,
@@ -518,7 +307,6 @@ async def _background_tick() -> None:
             {
                 "type": "tick",
                 "state": state.model_dump(),
-                "arena": arena_sandbox.snapshot() if arena_sandbox.active else None,
                 "queue": [
                     {
                         "card": q.clause.card_name or q.clause.intent,
@@ -532,13 +320,11 @@ async def _background_tick() -> None:
                     "armed": voice_engine.armed,
                     "engine": voice_engine.engine_name,
                     "device_index": voice_engine.device_index,
-                    "active_device_index": voice_engine.active_device_index,
                     "model_loaded": voice_engine.model_loaded,
                     "ambient_rms": round(voice_engine.ambient_rms, 4),
                     "awake": parser.awake,
                     "require_wake_word": parser.require_wake_word,
                     "error": voice_engine.last_error,
-                    "notice": voice_engine.last_notice,
                 },
                 "new_events": [e.model_dump() for e in fired],
             }
@@ -559,13 +345,6 @@ async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]
             vision_engine.calibration.phone_size = psize
             stream_grabber.set_phone_size(psize)
     task = asyncio.create_task(_background_tick())
-    # Pre-warm Faster-Whisper tiny.en silently in background so first voice command is instant
-    def _silent_warmup() -> None:
-        try:
-            _get_stream_whisper()
-        except Exception:
-            pass
-    threading.Thread(target=_silent_warmup, daemon=True, name="lexi-whisper-warmup").start()
     try:
         yield
     finally:
@@ -602,7 +381,6 @@ def health() -> dict[str, Any]:
         "gemini_configured": gemini_brain.configured,
         "gemini_live": gemini_brain.live_connected,
         "gemini_vision_model": gemini_brain.vision_model,
-        "ui_map": ui_navigator.snapshot(),
     }
 
 
@@ -638,15 +416,13 @@ async def command_text(req: TextCommandRequest) -> dict[str, Any]:
         bypass_wake=req.bypass_wake,
     )
     ai_reply = ""
-    if not events and req.is_final and req.text.strip():
-        warning = ExecutionEvent(
-            event_id=uuid.uuid4().hex[:8], timestamp=time.time(), status="ignored",
-            card_name="LEXI", elixir_cost=0, zone="none", tile_x=9.0, tile_y=16.0,
-            raw_clause=req.text.strip(),
-            reason="No local command matched; no game input was sent. Try a card name plus a position, such as ‘barrel right tower’.",
-        )
-        events = [warning.model_dump()]
-        queue_manager.history.append(warning)
+    # Hybrid Smart Fallback: if the <50ms local fast-path didn't match a natural-language
+    # or visual command (e.g. "switch to trophy road", "what's on my screen?"), let Gemini Vision act!
+    if not events and req.is_final and gemini_brain.configured and len(req.text.strip().split()) >= 2:
+        ai_res = await asyncio.to_thread(gemini_brain.ask_vision_action, req.text.strip())
+        ai_reply = ai_res.get("reply", "")
+        if ai_res.get("actions"):
+            events = [e.model_dump() for e in queue_manager.history[-len(ai_res["actions"]):]]
     await broadcast({
         "type": "transcript",
         "transcript": dict(live_transcript_state),
@@ -654,92 +430,6 @@ async def command_text(req: TextCommandRequest) -> dict[str, Any]:
         "ai_reply": ai_reply,
     })
     return {"events": events, "consumed_len": parser.consumed_len, "ai_reply": ai_reply}
-
-
-@app.post("/api/command/dictation")
-async def command_dictation(req: TextCommandRequest) -> dict[str, Any]:
-    """Execute a completed Windows Voice Typing phrase without sharing mic-stream parser state."""
-    text = _expand_custom_macro(req.text.strip())
-    dictation_parser = IncrementalCommandParser()
-    clauses = dictation_parser.feed_partial(text, is_final=True, bypass_wake=True)
-    state, vision_ms = _latest_game_state, 0.0
-    if state is None:
-        state, vision_ms = vision_engine.step_and_read(
-            adb_connected=adb_driver.connected_device is not None,
-            adb_device=adb_driver.connected_device,
-            latest_frame=stream_grabber.latest_frame,
-            screen_context=stream_grabber.screen_context,
-            stream_source=stream_grabber.source,
-            stream_fps=stream_grabber.fps,
-        )
-    events = [queue_manager.submit_clause(clause, state, vision_ms, req.asr_ms).model_dump()
-              for clause in clauses]
-    if not events and text:
-        warning = ExecutionEvent(
-            event_id=uuid.uuid4().hex[:8], timestamp=time.time(), status="ignored",
-            card_name="LEXI", elixir_cost=0, zone="none", tile_x=9.0, tile_y=16.0,
-            raw_clause=text, reason="No local command matched; no game input was sent.",
-        )
-        queue_manager.history.append(warning)
-        events = [warning.model_dump()]
-    live_transcript_state.update({"raw_text": text, "consumed_len": len(text), "is_final": True})
-    await broadcast({"type": "transcript", "transcript": dict(live_transcript_state), "events": events})
-    return {"events": events, "consumed_len": len(text)}
-
-
-@app.get("/api/cards")
-def list_cards() -> dict[str, Any]:
-    return {
-        "api_version": 2,
-        "features": {"dictation_auto_send": True, "expanded_voice_phrases": True},
-        "cards": [{"name": c.name, "cost": c.cost, "aliases": list(c.aliases)}
-                  for c in sorted(CARD_MAP.values(), key=lambda item: item.name.lower())],
-    }
-
-
-@app.post("/api/hand/slot")
-def set_live_hand_slot(req: HandSlotRequest) -> dict[str, Any]:
-    if not 0 <= req.slot < 4:
-        return {"ok": False, "error": "Hand slot must be between 1 and 4."}
-    name = req.card_name.strip() if req.card_name else None
-    if name and name not in CARD_MAP:
-        return {"ok": False, "error": "Choose a card from the supplied card list."}
-    vision_engine.manual_hand_names[req.slot] = name
-    return {"ok": True, "slot": req.slot, "card_name": name}
-
-
-@app.post("/api/game/play-at")
-async def play_hand_slot_at(req: PlayAtRequest) -> dict[str, Any]:
-    state = _latest_game_state
-    if state is None or state.mode != "scrcpy_adb" or state.screen_context != "battle":
-        return {"ok": False, "error": "Phone card placement is available only during a live battle."}
-    if not 0 <= req.slot < 4 or not 0 <= req.tile_x <= 18 or not 16 <= req.tile_y <= 32:
-        return {"ok": False, "error": "Choose one of the four cards and a position on your half of the arena."}
-    clause = ParsedClause(
-        clause_id=uuid.uuid4().hex[:8], raw_text=f"hand slot {req.slot + 1} at arena position",
-        kind="deploy_slot", slot=req.slot, zone="arena position", tile_x=req.tile_x, tile_y=req.tile_y,
-    )
-    event = queue_manager.submit_clause(clause, state, vision_ms=0.0)
-    await broadcast({"type": "transcript", "transcript": dict(live_transcript_state), "events": [event.model_dump()]})
-    return {"ok": event.status in ("executed", "queued"), "event": event.model_dump()}
-
-
-@app.post("/api/arena/play-at")
-async def play_sandbox_slot_at(req: PlayAtRequest) -> dict[str, Any]:
-    state = _latest_game_state
-    if state is None or state.mode != "simulation" or not arena_sandbox.active:
-        return {"ok": False, "error": "Start the local arena sandbox before placing a card."}
-    if not 0 <= req.slot < 4 or not 0 <= req.tile_x <= 18 or not 16 <= req.tile_y <= 32:
-        return {"ok": False, "error": "Choose one of the four cards and a position on your half of the arena."}
-    clause = ParsedClause(
-        clause_id=uuid.uuid4().hex[:8], raw_text=f"hand slot {req.slot + 1} at arena position",
-        kind="deploy_slot", slot=req.slot, zone="arena position", tile_x=req.tile_x, tile_y=req.tile_y,
-    )
-    event = queue_manager.submit_clause(clause, state, vision_ms=0.0)
-    if event.status == "executed":
-        arena_sandbox.spawn_unit("player", event.card_name, event.tile_x, event.tile_y)
-    await broadcast({"type": "transcript", "transcript": dict(live_transcript_state), "events": [event.model_dump()]})
-    return {"ok": event.status == "executed", "event": event.model_dump()}
 
 
 @app.post("/api/ai/ask")
@@ -763,14 +453,11 @@ async def voice_transcribe(request: Request) -> dict[str, Any]:
 
     events = process_transcript_text(text, is_final=True, asr_ms=asr_ms, bypass_wake=not parser.require_wake_word)
     ai_reply = ""
-    if not events:
-        warning = ExecutionEvent(
-            event_id=uuid.uuid4().hex[:8], timestamp=time.time(), status="ignored",
-            card_name="LEXI", elixir_cost=0, zone="none", tile_x=9.0, tile_y=16.0,
-            raw_clause=text, reason="I heard you, but no local game command matched. No game input was sent.",
-        )
-        events = [warning.model_dump()]
-        queue_manager.history.append(warning)
+    if not events and gemini_brain.configured and len(text.split()) >= 2:
+        ai_res = await asyncio.to_thread(gemini_brain.ask_vision_action, text)
+        ai_reply = ai_res.get("reply", "")
+        if ai_res.get("actions"):
+            events = [e.model_dump() for e in queue_manager.history[-len(ai_res["actions"]):]]
     await broadcast({
         "type": "transcript",
         "transcript": dict(live_transcript_state),
@@ -803,21 +490,18 @@ async def stream_demo(req: StreamSimulateRequest) -> dict[str, Any]:
 @app.post("/api/voice/arm")
 def toggle_voice(req: VoiceToggleRequest) -> dict[str, Any]:
     voice_engine.set_armed(req.armed)
-    return {"armed": voice_engine.armed, "engine": voice_engine.engine_name, "error": voice_engine.last_error,
-            "notice": voice_engine.last_notice, "active_device_index": voice_engine.active_device_index}
+    return {"armed": voice_engine.armed, "engine": voice_engine.engine_name, "error": voice_engine.last_error}
 
 
 @app.get("/api/voice/devices")
 def voice_devices() -> dict[str, Any]:
-    return {"devices": list_input_devices(), "selected": voice_engine.device_index,
-            "active": voice_engine.active_device_index}
+    return {"devices": list_input_devices(), "selected": voice_engine.device_index}
 
 
 @app.post("/api/voice/device")
 def set_voice_device(req: MicDeviceRequest) -> dict[str, Any]:
     voice_engine.set_device(req.device_index)
-    return {"selected": voice_engine.device_index, "armed": voice_engine.armed,
-            "notice": voice_engine.last_notice, "active_device_index": voice_engine.active_device_index}
+    return {"selected": voice_engine.device_index, "armed": voice_engine.armed}
 
 
 @app.post("/api/voice/engine")
@@ -1140,268 +824,3 @@ async def live_audio_ws(websocket: WebSocket) -> None:
             await bridge_task
         except (asyncio.CancelledError, Exception):
             pass
-
-
-@app.post("/api/arena/toggle")
-def arena_toggle(req: ArenaToggleRequest) -> dict[str, Any]:
-    global _user_forced_simulation
-    arena_sandbox.active = req.active
-    if req.active:
-        _user_forced_simulation = True
-        vision_engine.mode = "simulation"
-        arena_sandbox.reset()
-    else:
-        arena_sandbox.auto_play = False
-        _user_forced_simulation = False
-        if adb_driver.connected_device:
-            vision_engine.mode = "scrcpy_adb"
-    return {"arena": arena_sandbox.snapshot(), "mode": vision_engine.mode}
-
-
-@app.post("/api/arena/autoplay")
-def arena_autoplay(req: ArenaAutoPlayRequest) -> dict[str, Any]:
-    arena_sandbox.auto_play = req.auto_play
-    return {"arena": arena_sandbox.snapshot()}
-
-
-@app.post("/api/arena/reset")
-def arena_reset() -> dict[str, Any]:
-    arena_sandbox.reset()
-    return {"arena": arena_sandbox.snapshot()}
-
-
-@app.post("/api/arena/wave")
-def arena_wave(req: ArenaWaveRequest) -> dict[str, Any]:
-    arena_sandbox.spawn_enemy_wave(req.lane)
-    return {"arena": arena_sandbox.snapshot()}
-
-
-@app.get("/api/commands/custom")
-def get_custom_macros() -> dict[str, Any]:
-    return {"macros": _custom_macros}
-
-
-@app.post("/api/commands/custom")
-def add_custom_macro(req: CustomMacroRequest) -> dict[str, Any]:
-    import uuid as _uuid
-    phrase = req.phrase.strip().lower()
-    command = req.command.strip()
-    if not phrase or not command:
-        return {"ok": False, "error": "Both trigger phrase and command chain are required."}
-    # Replace existing macro with same phrase
-    _custom_macros[:] = [m for m in _custom_macros if m.get("phrase", "").lower() != phrase]
-    item = {
-        "id": _uuid.uuid4().hex[:8],
-        "phrase": phrase,
-        "command": command,
-        "description": req.description.strip() or f'Runs "{command}"',
-    }
-    _custom_macros.insert(0, item)
-    _save_custom_macros(_custom_macros)
-    return {"ok": True, "macro": item, "macros": _custom_macros}
-
-
-@app.delete("/api/commands/custom/{macro_id}")
-def delete_custom_macro(macro_id: str) -> dict[str, Any]:
-    _custom_macros[:] = [m for m in _custom_macros if m.get("id") != macro_id]
-    _save_custom_macros(_custom_macros)
-    return {"ok": True, "macros": _custom_macros}
-
-
-def _get_stream_whisper():
-    return gpu_whisper.load()
-
-
-def _transcribe_rolling_f32(audio_f32, use_silero_vad: bool = False) -> str:
-    # Rolling clips end mid-word by definition. Silero's end-of-clip padding can
-    # discard the very location word needed to make a command actionable.
-    res = gpu_whisper.transcribe_f32(audio_f32, use_silero_vad=use_silero_vad)
-    return str(res.get("text") or "")
-
-
-@app.get("/api/voice/status")
-def voice_asr_status() -> dict[str, Any]:
-    return {
-        "asr": gpu_whisper.status(),
-        "voice_armed": voice_engine.armed,
-        "engine": voice_engine.engine_name,
-        "device_index": voice_engine.device_index,
-        "error": voice_engine.last_error,
-    }
-
-
-@app.post("/api/voice/test-wav")
-async def voice_test_wav(request: Request) -> dict[str, Any]:
-    """2-second mic diagnostic: measures dB/peak and transcribes on GPU Whisper + Silero VAD."""
-    import io
-    import wave
-    import numpy as np
-
-    raw = await request.body()
-    if not raw or len(raw) < 100:
-        return {"ok": False, "error": "Empty audio clip"}
-    try:
-        with wave.open(io.BytesIO(raw), "rb") as wf:
-            frames = wf.readframes(wf.getnframes())
-        i16 = np.frombuffer(frames, dtype=np.int16)
-        f32 = i16.astype(np.float32) / 32768.0
-    except Exception:
-        i16 = np.frombuffer(raw, dtype=np.int16)
-        f32 = i16.astype(np.float32) / 32768.0
-
-    rms = float(np.sqrt(np.mean(f32 * f32) + 1e-12))
-    peak = float(np.max(np.abs(f32))) if f32.size else 0.0
-    res = await asyncio.to_thread(gpu_whisper.transcribe_f32, f32, True)
-    return {
-        "ok": True,
-        "rms": round(rms, 4),
-        "peak": round(peak, 4),
-        "silent": peak < 0.002,
-        "text": res.get("text", ""),
-        "asr_ms": res.get("asr_ms", 0.0),
-        "device": res.get("device", gpu_whisper.device_used),
-    }
-
-
-@app.websocket("/ws/mic-stream")
-async def mic_stream_ws(websocket: WebSocket) -> None:
-    """
-    True Mid-Sentence Streaming Voice WebSocket:
-    - Receives continuous 16 kHz Int16 PCM chunks from browser's selected mic.
-    - Runs rolling Faster-Whisper partial transcription every ~420 ms WHILE speaking,
-      firing completed clauses immediately mid-sentence (e.g. 'deploy giant left bridge'
-      fires before 'and then defend right tower' finishes!).
-    - On utterance end, if no local command fired, forwards cleanly to Gemini Agent.
-    """
-    import numpy as np
-
-    await websocket.accept()
-    pre_roll: list[np.ndarray] = []
-    speech_buf: list[np.ndarray] = []
-    speaking = False
-    silence_chunks = 0
-    # Keep the initial browser-mic gate aligned with the native mic path; 0.008
-    # made the first threshold ~0.014 RMS and silently missed normal headset speech.
-    ambient_rms = 0.003
-    last_partial_ts = 0.0
-    last_partial_text = ""
-    utterance_events = 0
-    transcribing = False
-    speech_samples = 0
-
-    try:
-        while True:
-            raw = await websocket.receive_bytes()
-            if not raw:
-                continue
-            i16 = np.frombuffer(raw, dtype=np.int16)
-            f32 = i16.astype(np.float32) / 32768.0
-            rms = float(np.sqrt(np.mean(f32 * f32) + 1e-12))
-
-            # A fixed 0.010 RMS floor misses ordinary headset speech. Use the
-            # same adaptive floor as the native mic engine and keep learning
-            # ambient noise only while idle.
-            threshold = _speech_threshold(ambient_rms)
-            is_speech = rms > threshold
-            live_transcript_state["audio_level"] = round(min(1.0, rms * 18.0), 3)
-            live_transcript_state["speech_active"] = bool(is_speech or speaking)
-
-            if not speaking:
-                pre_roll.append(f32)
-                if len(pre_roll) > 4:
-                    pre_roll.pop(0)
-                if is_speech:
-                    speaking = True
-                    silence_chunks = 0
-                    utterance_events = 0
-                    last_partial_text = ""
-                    parser.reset_utterance()
-                    speech_buf = list(pre_roll)
-                    speech_samples = sum(len(chunk) for chunk in speech_buf)
-                    pre_roll.clear()
-                    last_partial_ts = time.monotonic()
-                else:
-                    ambient_rms = 0.94 * ambient_rms + 0.06 * min(rms, 0.02)
-                continue
-
-            speech_buf.append(f32)
-            speech_samples += len(f32)
-            now = time.monotonic()
-
-            if is_speech:
-                silence_chunks = 0
-                # Rolling mid-sentence partial pass every 420 ms while still talking!
-                if not transcribing and speech_samples >= 6400 and (now - last_partial_ts) >= 0.34:
-                    transcribing = True
-                    last_partial_ts = now
-                    clip = np.concatenate(speech_buf)
-                    t0 = time.perf_counter()
-                    try:
-                        partial = await asyncio.to_thread(_transcribe_rolling_f32, clip)
-                    except Exception:
-                        partial = ""
-                    finally:
-                        transcribing = False
-                    asr_ms = round((time.perf_counter() - t0) * 1000, 1)
-                    if partial and partial != last_partial_text:
-                        last_partial_text = partial
-                        evs = process_transcript_text(
-                            partial,
-                            is_final=False,
-                            asr_ms=asr_ms,
-                            bypass_wake=not parser.require_wake_word,
-                        )
-                        utterance_events += len(evs)
-                        await broadcast({
-                            "type": "transcript",
-                            "transcript": dict(live_transcript_state),
-                            "events": evs,
-                        })
-                        await websocket.send_json({"type": "partial", "text": partial, "events": evs, "asr_ms": asr_ms})
-            else:
-                silence_chunks += 1
-                if silence_chunks >= 7 or speech_samples >= 96000:
-                    clip = np.concatenate(speech_buf)
-                    speech_buf.clear()
-                    speech_samples = 0
-                    speaking = False
-                    silence_chunks = 0
-                    t0 = time.perf_counter()
-                    try:
-                        final_text = await asyncio.to_thread(_transcribe_rolling_f32, clip, True)
-                    except Exception:
-                        final_text = last_partial_text
-                    asr_ms = round((time.perf_counter() - t0) * 1000, 1)
-                    if final_text:
-                        evs = process_transcript_text(
-                            final_text,
-                            is_final=True,
-                            asr_ms=asr_ms,
-                            bypass_wake=not parser.require_wake_word,
-                        )
-                        utterance_events += len(evs)
-                        # A command may already have fired on a rolling partial.
-                        # Do not append a false “no command matched” warning at VAD end.
-                        if not evs and utterance_events == 0:
-                            warning = ExecutionEvent(
-                                event_id=uuid.uuid4().hex[:8], timestamp=time.time(), status="ignored",
-                                card_name="LEXI", elixir_cost=0, zone="none", tile_x=9.0, tile_y=16.0,
-                                raw_clause=final_text,
-                                reason="I heard you, but no local game command matched. No game input was sent.",
-                            )
-                            queue_manager.history.append(warning)
-                            evs = [warning.model_dump()]
-                        await broadcast({
-                            "type": "transcript",
-                            "transcript": dict(live_transcript_state),
-                            "events": evs,
-                        })
-                        await websocket.send_json({"type": "final", "text": final_text, "events": evs, "asr_ms": asr_ms})
-                        utterance_events = 0
-                    else:
-                        parser.reset_utterance()
-    except WebSocketDisconnect:
-        pass
-    finally:
-        live_transcript_state["speech_active"] = False
-        live_transcript_state["audio_level"] = 0.0

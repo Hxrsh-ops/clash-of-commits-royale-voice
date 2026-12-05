@@ -1,0 +1,16 @@
+{
+  "_doc": "Dictionary of valid voice command shapes. A clause (text between separators) is accepted only if, after removing filler words, its word classes exactly match one pattern. Anything else is ignored. Edit and re-run tests.",
+  "patterns": {
+    "deploy": ["CARD LOCATION"],
+    "ui": ["UI", "UI NUMBER"]
+  },
+  "separators": ["then", "and", "next", "also", "after"],
+  "controls": {"pause": "pause", "cancel": "pause", "stop": "pause", "resume": "resume"},
+  "fillers": ["drop", "play", "put", "deploy", "cast", "send", "place", "throw", "use",
+              "the", "a", "an", "in", "on", "at", "to", "into", "of", "it", "my",
+              "go", "please", "now", "quickly", "open", "tap", "click", "press",
+              "select", "hit", "show", "view"],
+  "numbers": {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+              "six": 6, "seven": 7, "eight": 8,
+              "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5}
+}

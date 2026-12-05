@@ -5,6 +5,9 @@ websockets>=13.0
 pydantic>=2.9.0
 requests>=2.32.0
 psutil>=6.0.0
+python-dotenv>=1.0.1
+httpx>=0.27
+rapidfuzz>=3
 
 # Offline Speech-to-Text & Audio Capture
 faster-whisper>=1.1.0
@@ -45,3 +48,6 @@ pandas>=2.2.0
 networkx>=3.3
 cryptography>=43.0.0
 pytest>=8.3.0
+
+# Lexi main app (main.py / api_server.py) - voice parser, dashboard tests
+opentelemetry-api<1.46  # newer versions crash FastAPI TestClient (get_logger TypeError)

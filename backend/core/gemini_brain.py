@@ -40,26 +40,12 @@ def _load_knowledge_summary() -> str:
     try:
         cards = json.loads(cards_path.read_text(encoding="utf-8"))
         top_names = [c.get("name", "") for c in cards[:60] if isinstance(c, dict) and c.get("name")]
-        extra = ""
-        tac_path = _PROJECT_ROOT / "knowledge" / "lumberlove_tactics.json"
-        if tac_path.exists():
-            try:
-                tac = json.loads(tac_path.read_text(encoding="utf-8"))
-                extra = (
-                    f" Current Arena Knowledge: {tac.get('arena', '')}. "
-                    "Key placements: 4-3 center pull (9.0, 20.5) vs Hog/Ram/Giant; "
-                    "anti-splash lane tank (4.0, 22.5) vs Mega Knight/Wizard/Witch; "
-                    "high anti-air (9.0, 19.0) vs Balloon. Hold small spells for Goblin Barrel."
-                )
-            except Exception:
-                pass
         return (
             f"Loaded {len(cards)} Clash Royale cards from RoyaleAPI dataset "
-            f"(e.g., {', '.join(top_names[:25])}).{extra} "
+            f"(e.g., {', '.join(top_names[:25])}). "
             "Standard 1v1 arena is 18x32 tiles with 4-card hand at bottom (y~0.86) and purple elixir bar (y~0.95). "
             "Merge Tactics is a 4-player hex-board auto-chess mode with blue bar at bottom. "
-            "On Home screen: yellow Battle button is at center (0.50, 0.825); the Game Mode Selector (Gold Trophy / Merge Tactics switcher) is to the RIGHT of Battle at (0.78, 0.825); Deck shortcut is to the LEFT at (0.25, 0.825); "
-            "on Exit dialog, red Cancel is at (0.32, 0.63) and blue OK is at (0.65, 0.63)."
+            "On Home screen, the game mode selector icon sits to the LEFT of the yellow Battle button (x~0.22, y~0.83)."
         )
     except Exception:
         return "Standard Clash Royale rules and card counters."
@@ -85,10 +71,7 @@ def _build_system_instruction(profile: dict[str, Any] | None = None) -> str:
         "2. When the user asks to tap something, switch game modes, close a popup, claim a chest, or play a card, "
         "CALL the appropriate tool (`tap_screen`, `deploy_card`, or `navigate_menu`) immediately — do not just talk about it!\n"
         "3. Normalized screen coordinates `(nx, ny)` go from `(0.0, 0.0)` top-left to `(1.0, 1.0)` bottom-right.\n"
-        "4. Keep spoken/text replies super short (1 concise sentence, <15 words) so you feel fast like Jarvis.\n"
-        "5. You work in steps: do ONLY the next action you can see on this frame (e.g. open the mode selector), "
-        "you will be shown the new screen afterwards. When the goal is already achieved, reply DONE and call no tool.\n"
-        "6. Never tap the yellow Battle button unless the user asked to start a battle."
+        "4. Keep spoken/text replies super short (1 concise sentence, <15 words) so you feel fast like Jarvis."
     )
 
 
@@ -281,64 +264,6 @@ class LexiGeminiBrain:
         except Exception as exc:
             self.last_error = str(exc)[:240]
             return {"ok": False, "error": self.last_error, "reply": "", "actions": []}
-
-    def map_ui(self, frame_bgr: np.ndarray) -> list[dict[str, Any]]:
-        """One Gemini call that lists every tappable control on a menu screen (label + position)."""
-        if not self.configured:
-            return []
-        from google.genai import types
-
-        jpg = _encode_frame_jpeg(frame_bgr, max_width=540, quality=75)
-        if not jpg:
-            return []
-        prompt = (
-            "This is a Clash Royale phone screen. List EVERY tappable button, tab, icon, popup option and mode "
-            "tile you can see. Reply with ONLY a JSON array. Each item: "
-            '{"label": "short visible text or icon name", "aliases": ["other names a player might say"], '
-            '"nx": 0.0-1.0 horizontal centre, "ny": 0.0-1.0 vertical centre}. '
-            "Use the real centre of each control. Max 30 items."
-        )
-        client = self._get_client()
-        resp = client.models.generate_content(
-            model=self.vision_model,
-            contents=types.Content(
-                role="user",
-                parts=[types.Part.from_bytes(data=jpg, mime_type="image/jpeg"), types.Part.from_text(text=prompt)],
-            ),
-            config=types.GenerateContentConfig(temperature=0.0, response_mime_type="application/json"),
-        )
-        data = json.loads(resp.text or "[]")
-        return data if isinstance(data, list) else []
-
-    def run_agent(self, goal: str, max_steps: int = 4) -> dict[str, Any]:
-        """Multi-step see -> act loop for anything the local parser cannot handle."""
-        t0 = time.perf_counter()
-        done: list[str] = []
-        all_actions: list[dict[str, Any]] = []
-        reply = ""
-        for step in range(max_steps):
-            prompt = f"User goal: {goal}"
-            if done:
-                prompt += f"\nAlready done: {'; '.join(done)}.\nLook at the new screen and continue, or reply DONE."
-            res = self.ask_vision_action(prompt)
-            if not res.get("ok"):
-                return {**res, "actions": all_actions, "steps": step}
-            reply = res.get("reply", "") or reply
-            acts = res.get("actions") or []
-            if not acts:
-                break
-            all_actions.extend(acts)
-            done.extend(str(a["result"].get("description") or a["tool"]) for a in acts)
-            if any(a["tool"] == "deploy_card" for a in acts):
-                break
-            time.sleep(0.8)  # let the game animate to the next screen
-        return {
-            "ok": True,
-            "reply": reply or ("Done: " + "; ".join(done) if done else "Nothing to do."),
-            "actions": all_actions,
-            "steps": len(done),
-            "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
-        }
 
     def transcribe_audio_wav(self, wav_bytes: bytes) -> dict[str, Any]:
         """

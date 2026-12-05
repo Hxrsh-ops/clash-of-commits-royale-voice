@@ -37,25 +37,12 @@ def save_calibration(cfg: CalibrationConfig) -> None:
 
 
 class VisionEngine:
-    # Normalized card-row geometry for a portrait Clash Royale screen. The old
-    # crop started too high and spread slots across the entire width, missing
-    # most of the actual card art on common phone aspect ratios.
-    HAND_Y0 = 0.85
-    HAND_Y1 = 0.935
-    HAND_X0 = 0.22
-    HAND_STEP = 0.19
-    HAND_WIDTH = 0.17
-    HAND_MATCH_MIN = 0.52
-    HAND_MATCH_GAP = 0.045
     def __init__(self) -> None:
         self.mode: str = "simulation"
         self.game_mode: str = "standard_1v1"
         self.calibration: CalibrationConfig = load_calibration()
         self.deck: list[str] = list(DEFAULT_DECK)
         self.hand_names: list[str] = self.deck[:4]
-        # Manual live-hand labels are entered by the player when card-art
-        # matching is uncertain. They are session-only and cleared after a play.
-        self.manual_hand_names: list[str | None] = [None, None, None, None]
         self.queue_names: list[str] = self.deck[4:]
         self.elixir: float = 6.5
         self.elixir_rate: int = 1
@@ -63,7 +50,6 @@ class VisionEngine:
         self._match_start: float = time.monotonic()
         self._threat: ThreatSignal = ThreatSignal(lane="none", intensity=0.0)
         self._templates: dict[str, np.ndarray] = self._load_templates()
-        self._last_frame: np.ndarray | None = None
 
     def _load_templates(self) -> dict[str, np.ndarray]:
         loaded: dict[str, np.ndarray] = {}
@@ -93,7 +79,7 @@ class VisionEngine:
 
     def _read_elixir_hsv(self, frame_bgr: np.ndarray) -> float:
         fh, fw = frame_bgr.shape[:2]
-        y0, y1 = int(0.965 * fh), min(fh, int(0.992 * fh))
+        y0, y1 = int(0.935 * fh), min(fh, int(0.965 * fh))
         x0, x1 = int(0.24 * fw), min(fw, int(0.95 * fw))
         crop = frame_bgr[max(0, y0) : y1, max(0, x0) : x1]
         if crop.size == 0:
@@ -124,55 +110,35 @@ class VisionEngine:
             return ThreatSignal(lane="left", intensity=min(1.0, left_score * 30), tile_x=3.8, tile_y=14.0)
         return ThreatSignal(lane="right", intensity=min(1.0, right_score * 30), tile_x=14.2, tile_y=14.0)
 
-    def find_card_slot_live(self, card_name: str) -> int | None:
-        """Find a named card only when the live template match is unambiguous."""
-        frame = self._last_frame
-        tmpl = self._templates.get(card_name)
-        if frame is None or tmpl is None:
-            return None
-        scores = self._hand_template_scores(frame)
-        ranked = sorted(((entry.get(card_name, -1.0), idx) for idx, entry in enumerate(scores)), reverse=True)
-        if not ranked or ranked[0][0] < self.HAND_MATCH_MIN:
-            return None
-        next_best = ranked[1][0] if len(ranked) > 1 else -1.0
-        return ranked[0][1] if ranked[0][0] - next_best >= self.HAND_MATCH_GAP else None
-
-    def _hand_template_scores(self, frame_bgr: np.ndarray) -> list[dict[str, float]]:
+    def _match_hand_templates(self, frame_bgr: np.ndarray) -> list[HandSlot]:
         fh, fw = frame_bgr.shape[:2]
-        scores: list[dict[str, float]] = []
+        slots: list[HandSlot] = []
+        slot_y0, slot_y1 = int(0.77 * fh), min(fh, int(0.90 * fh))
+        slot_w = int(0.17 * fw)
         for idx in range(4):
-            x0 = int((self.HAND_X0 + idx * self.HAND_STEP) * fw)
-            x1 = min(fw, x0 + int(self.HAND_WIDTH * fw))
-            y0, y1 = int(self.HAND_Y0 * fh), min(fh, int(self.HAND_Y1 * fh))
-            crop = frame_bgr[y0:y1, max(0, x0):x1]
-            slot_scores: dict[str, float] = {}
-            if crop.size:
+            sx0 = int((0.22 + idx * 0.19) * fw)
+            crop = frame_bgr[slot_y0 : slot_y1, max(0, sx0) : min(fw, sx0 + slot_w)]
+            card_name = self.hand_names[idx] if idx < len(self.hand_names) else "Unknown"
+            conf = 0.0
+            if crop.size > 0 and self._templates:
                 resized = cv2.resize(crop, (64, 80))
+                best_name, best_score = card_name, -1.0
                 for name, tmpl in self._templates.items():
                     score = float(cv2.matchTemplate(resized, tmpl, cv2.TM_CCOEFF_NORMED)[0][0])
-                    slot_scores[name] = score
-            scores.append(slot_scores)
-        return scores
-
-    def _match_hand_templates(self, frame_bgr: np.ndarray) -> list[HandSlot]:
-        slots: list[HandSlot] = []
-        scores = self._hand_template_scores(frame_bgr)
-        for idx in range(4):
-            ranked = sorted(scores[idx].items(), key=lambda item: item[1], reverse=True)
-            card_name, best_score = ranked[0] if ranked else ("Unknown", -1.0)
-            second_score = ranked[1][1] if len(ranked) > 1 else -1.0
-            confident = best_score >= self.HAND_MATCH_MIN and best_score - second_score >= self.HAND_MATCH_GAP
-            if not confident:
-                card_name = "Unknown"
-            conf = round(max(0.0, best_score), 2) if confident else 0.0
+                    if score > best_score:
+                        best_score = score
+                        best_name = name
+                if best_score > 0.45:
+                    card_name = best_name
+                    conf = round(best_score, 2)
             info = CARD_MAP.get(card_name)
-            cost = info.cost if info else 0
+            cost = info.cost if info else 4
             slots.append(
                 HandSlot(
                     slot=idx,
                     card_name=card_name,
                     elixir_cost=cost,
-                    affordable=bool(info and self.elixir >= cost),
+                    affordable=self.elixir >= cost,
                     confidence=conf,
                 )
             )
@@ -194,16 +160,14 @@ class VisionEngine:
         elapsed_match = int(now - self._match_start)
 
         if self.mode == "scrcpy_adb" and latest_frame is not None:
-            self._last_frame = latest_frame
             if screen_context == "battle":
                 self.elixir = self._read_elixir_hsv(latest_frame)
                 self._threat = self._scan_threat_radar(latest_frame)
                 hand_slots = self._match_hand_templates(latest_frame)
             else:
-                self._threat = ThreatSignal(lane="none", intensity=0.0)
-                hand_slots = self._build_unknown_hand()
+                hand_slots = self._build_sim_hand()
         elif self.mode == "scrcpy_adb":
-            hand_slots = self._build_unknown_hand()
+            hand_slots = self._build_sim_hand()
         else:
             # Simulation mode: realistic Clash Royale elixir regen (1 elixir / 2.8s in 1x)
             if self.game_mode == "triple_elixir":
@@ -229,16 +193,6 @@ class VisionEngine:
                 self.inject_threat(random.choice(["left", "right"]), 0.75)
             hand_slots = self._build_sim_hand()
 
-        if self.mode == "scrcpy_adb" and screen_context == "battle":
-            for idx, manual_name in enumerate(self.manual_hand_names):
-                if manual_name and idx < len(hand_slots):
-                    info = CARD_MAP.get(manual_name)
-                    if info:
-                        hand_slots[idx] = HandSlot(
-                            slot=idx, card_name=manual_name, elixir_cost=info.cost,
-                            affordable=self.elixir >= info.cost, confidence=1.0,
-                        )
-
         vision_ms = round((time.perf_counter() - t0) * 1000, 2)
         state = GameState(
             mode="scrcpy_adb" if self.mode == "scrcpy_adb" else "simulation",
@@ -246,12 +200,12 @@ class VisionEngine:
             stream_source=stream_source,
             stream_fps=stream_fps,
             game_mode=self.game_mode,  # type: ignore[arg-type]
-            match_active=(screen_context == "battle" if self.mode == "scrcpy_adb" else True),
+            match_active=True,
             elixir=self.elixir,
             elixir_rate=self.elixir_rate,  # type: ignore[arg-type]
             match_seconds=elapsed_match,
             hand=hand_slots,
-            next_card=(self.queue_names[0] if self.queue_names else "Unknown") if self.mode == "scrcpy_adb" else (self.queue_names[0] if self.queue_names else "Skeletons"),
+            next_card=self.queue_names[0] if self.queue_names else "Skeletons",
             threat=self._threat,
             adb_connected=adb_connected,
             adb_device=adb_device,
@@ -274,9 +228,3 @@ class VisionEngine:
                 )
             )
         return slots
-
-    def _build_unknown_hand(self) -> list[HandSlot]:
-        return [
-            HandSlot(slot=idx, card_name="Unknown", elixir_cost=0, affordable=False, confidence=0.0)
-            for idx in range(4)
-        ]

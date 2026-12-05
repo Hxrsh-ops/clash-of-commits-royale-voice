@@ -14,16 +14,9 @@ export default defineConfig(({ mode }) => {
       port: 5173,
       proxy: {
         '/api': apiTarget,
-        '/static': apiTarget,
         '/ws': {
           target: wsTarget,
           ws: true,
-          configure: (proxy) => {
-            proxy.on('error', () => {})
-            proxy.on('proxyReqWs', (_proxyReq, _req, socket) => {
-              socket.on('error', () => {})
-            })
-          },
         },
       },
     },

@@ -1,0 +1,12 @@
+{
+  "middle": [0.5, 0.64],
+  "left_bridge": [0.195, 0.516],
+  "right_bridge": [0.805, 0.516],
+  "left_back": [0.139, 0.922],
+  "right_back": [0.861, 0.922],
+  "behind_king": [0.5, 0.94],
+  "back_left": [0.139, 0.922],
+  "back_right": [0.861, 0.922],
+  "left_tower": [0.195, 0.234],
+  "right_tower": [0.805, 0.234]
+}

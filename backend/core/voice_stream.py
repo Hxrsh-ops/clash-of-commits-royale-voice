@@ -15,58 +15,26 @@ from __future__ import annotations
 import json
 import threading
 import time
-from contextlib import suppress
 from pathlib import Path
 from typing import Callable
 
 VOSK_MODEL_DIR = Path(__file__).resolve().parent.parent.parent / "models" / "vosk-model-small-en-in-0.4"
 
 
-def _speech_threshold(ambient_rms: float) -> float:
-    """Noise-adaptive mic gate that does not require shouting for clear speech."""
-    return max(0.0045, min(0.022, max(0.0, ambient_rms) * 1.8))
-
-
-def build_command_grammar() -> str:
-    """Closed vocabulary (cards, zones, menu + tactic words) so Vosk snaps to what a player can actually say."""
-    from backend.core.cards import ALIAS_TO_CARD, ZONES
-    from backend.core.incremental_parser import FILLER_WORDS, NAV_TRIGGERS, TACTICAL_TRIGGERS
-
-    extra = ["lexi", "lexie", "alexi", "alexis", "hey", "stop", "cancel", "ability", "tower", "bridge", "left", "right", "middle", "ok", "okay", "do", "not", "dont", "never", "no", "slot", "card", "one", "two", "three", "four", "first", "second", "third", "fourth", "lane", "position", "too", "tree", "again", "jay", "ant", "fruitless", "battery", "laptop", "define", "defining", "differing", "main", "towel", "way"]
-    words: set[str] = set()
-    for phrase in [*ALIAS_TO_CARD, *ZONES, *NAV_TRIGGERS, *TACTICAL_TRIGGERS, *FILLER_WORDS, *extra]:
-        for w in str(phrase).lower().replace("-", " ").split():
-            if w.isalnum():
-                words.add(w)
-    return json.dumps(sorted(words) + ["[unk]"])
-
-
 def list_input_devices() -> list[dict[str, object]]:
     try:
         import sounddevice as sd
         devices = sd.query_devices()
-        apis = sd.query_hostapis()
         default_idx = sd.default.device[0]
-        wasapi = next((h for h in apis if "WASAPI" in h["name"]), None)
-        recommended_idx = wasapi.get("default_input_device") if wasapi else default_idx
         out = []
         for idx, d in enumerate(devices):
             if d["max_input_channels"] > 0:
-                api = apis[d["hostapi"]]["name"]
-                # These PortAudio aliases follow whichever Windows endpoint is
-                # default; they are ambiguous and can route to an unavailable mic.
-                if d["name"].lower().startswith(("microsoft sound mapper", "primary sound capture")):
-                    continue
                 out.append({
                     "index": idx,
                     "name": d["name"],
-                    "api": api,
                     "samplerate": int(d["default_samplerate"]),
                     "is_default": idx == default_idx,
-                    "recommended": idx == recommended_idx,
                 })
-        priority = {"Windows WASAPI": 0, "Windows DirectSound": 1, "MME": 2, "Windows WDM-KS": 3}
-        out.sort(key=lambda d: (not d["recommended"], priority.get(str(d["api"]), 9), str(d["name"])))
         return out
     except Exception:
         return []
@@ -85,25 +53,6 @@ def _downsample_int16(samples, src_rate: int, dst_rate: int = 16000) -> bytes:
     return np.clip(resampled, -32768, 32767).astype(np.int16).tobytes()
 
 
-class _StartedInputStream:
-    """Adapt an already-started PortAudio stream to a non-restarting with-block."""
-
-    def __init__(self, stream) -> None:
-        self._stream = stream
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_exc) -> None:
-        with suppress(Exception):
-            self._stream.stop()
-        with suppress(Exception):
-            self._stream.close()
-
-    def read(self, frames: int):
-        return self._stream.read(frames)
-
-
 class AlwaysOnVoiceEngine:
     def __init__(
         self,
@@ -113,20 +62,16 @@ class AlwaysOnVoiceEngine:
         self.on_partial = on_partial
         self.on_audio_level = on_audio_level
         self.armed: bool = False
-        # Vosk streams partial words every ~100 ms (needed to act mid-sentence); Whisper only decodes after a pause.
-        self.preferred_engine: str = "vosk_en_in" if VOSK_MODEL_DIR.exists() else "faster_whisper"
-        self.engine_name: str = self.preferred_engine if (VOSK_MODEL_DIR.exists() or self._has_faster_whisper()) else "unavailable"
+        self.preferred_engine: str = "faster_whisper"
+        self.engine_name: str = "faster_whisper" if self._has_faster_whisper() else ("vosk_en_in" if VOSK_MODEL_DIR.exists() else "unavailable")
         self.model_loaded: bool = False
         self.device_index: int | None = None
-        self.active_device_index: int | None = None
         self.ambient_rms: float = 0.004
         self.last_error: str | None = None
-        self.last_notice: str | None = None
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._vosk_model = None
         self._whisper_model = None
-        self.last_free_text: str = ""
 
     @staticmethod
     def _has_faster_whisper() -> bool:
@@ -144,7 +89,6 @@ class AlwaysOnVoiceEngine:
         self.preferred_engine = engine
         self.engine_name = engine
         self.last_error = None
-        self.last_notice = None
         if was_armed:
             self.start()
 
@@ -153,7 +97,6 @@ class AlwaysOnVoiceEngine:
         self.stop()
         self.device_index = device_index
         self.last_error = None
-        self.last_notice = None
         if was_armed:
             self.start()
 
@@ -163,8 +106,6 @@ class AlwaysOnVoiceEngine:
             return True
         self._stop_event.clear()
         self.last_error = None
-        self.last_notice = None
-        self.active_device_index = None
         self.armed = True
         self._thread = threading.Thread(target=self._run_loop, daemon=True)
         self._thread.start()
@@ -174,7 +115,7 @@ class AlwaysOnVoiceEngine:
         if armed:
             self.start()
         else:
-            self.stop()
+            self.armed = False
 
     def stop(self) -> None:
         self.armed = False
@@ -182,7 +123,6 @@ class AlwaysOnVoiceEngine:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=1.5)
         self._thread = None
-        self.active_device_index = None
 
     def _run_loop(self) -> None:
         if self.preferred_engine == "faster_whisper" and self._has_faster_whisper():
@@ -218,8 +158,7 @@ class AlwaysOnVoiceEngine:
         prompt = (
             "Lexi, Clash Royale commands: start battle, open decks, open shop, open social, "
             "go back, tap ok, deploy Valkyrie, Hog Rider, Fireball, Musketeer, Cannon, "
-            "Skeletons, Ice Spirit, The Log, Goblin Barrel or barrel, Goblin Gang or gang, Skeleton King or king, "
-            "hand slot one, slot two, slot three, slot four, middle, bridge, defend left, defend right, "
+            "Skeletons, Ice Spirit, The Log, middle, bridge, defend left, defend right, "
             "attack left, attack right, counter air, use ability, good game, cancel."
         )
         speech_buf: list = []
@@ -245,21 +184,21 @@ class AlwaysOnVoiceEngine:
                         if silent_chunks >= 35 and not self.last_error:
                             self.last_error = (
                                 "No audio detected from this mic (level near zero). "
-                                "Choose another input, such as Microphone Array, in the microphone list."
+                                "Switch to Google Live Speech or Microphone Array."
                             )
                     else:
                         silent_chunks = 0
                         if self.last_error and "No audio detected" in self.last_error:
                             self.last_error = None
 
-                    threshold = _speech_threshold(self.ambient_rms)
+                    threshold = max(0.009, self.ambient_rms * 2.3)
                     speaking = rms > threshold
                     if speaking:
                         hangover_blocks = 5  # 500ms pause finishes utterance
                     elif hangover_blocks > 0:
                         hangover_blocks -= 1
                     else:
-                        self.ambient_rms = 0.94 * self.ambient_rms + 0.06 * min(rms, 0.012)
+                        self.ambient_rms = 0.94 * self.ambient_rms + 0.06 * min(rms, 0.02)
 
                     active = speaking or hangover_blocks > 0
                     if self.on_audio_level:
@@ -291,60 +230,28 @@ class AlwaysOnVoiceEngine:
             self.armed = False
 
     def _open_stream(self, sd):
-        """Open the chosen mic, then try Windows' WASAPI/default hardware inputs."""
-        devices = sd.query_devices()
-        apis = sd.query_hostapis()
-        selected = self.device_index
-        candidates: list[int] = []
-
-        def add(index: int | None) -> None:
-            if index is not None and 0 <= int(index) < len(devices) and int(index) not in candidates:
-                if devices[int(index)]["max_input_channels"] > 0:
-                    candidates.append(int(index))
-
-        add(selected)
-        priority_names = ("Windows WASAPI", "Windows DirectSound", "MME", "Windows WDM-KS")
-        for api_name in priority_names:
-            for api in apis:
-                if api_name in api["name"]:
-                    add(api.get("default_input_device"))
-        for api_name in priority_names:
-            for index, device in enumerate(devices):
-                if api_name in apis[device["hostapi"]]["name"]:
-                    add(index)
-
-        errors: list[str] = []
-        for index in candidates:
-            info = devices[index]
-            native_rate = max(8000, int(info["default_samplerate"]))
-            for rate in dict.fromkeys((16000, native_rate)):
-                block = max(160, int(rate * 0.1))
-                stream = None
-                try:
-                    stream = sd.RawInputStream(
-                        samplerate=rate, blocksize=block, device=index,
-                        dtype="int16", channels=1,
-                    )
-                    # PortAudio defers Windows driver failures until start().
-                    stream.start()
-                    self.active_device_index = index
-                    self.last_error = None
-                    if selected is not None and selected != index:
-                        api = apis[info["hostapi"]]["name"]
-                        self.last_notice = f"Selected microphone unavailable; using {info['name']} ({api})."
-                    else:
-                        self.last_notice = None
-                    return _StartedInputStream(stream), rate, block
-                except Exception as exc:
-                    errors.append(f"{info['name']} ({apis[info['hostapi']]['name']}): {exc}")
-                    if stream is not None:
-                        with suppress(Exception):
-                            stream.close()
-        short = " | ".join(errors[:3])
-        raise RuntimeError(
-            "Could not open any microphone. Check Windows microphone permissions and select a working input. "
-            + short
-        )
+        # Try 16 kHz directly first; if device rejects it, use its native rate and resample.
+        try:
+            stream = sd.RawInputStream(
+                samplerate=16000,
+                blocksize=1600,
+                device=self.device_index,
+                dtype="int16",
+                channels=1,
+            )
+            return stream, 16000, 1600
+        except Exception:
+            info = sd.query_devices(self.device_index, "input")
+            native_sr = int(info["default_samplerate"])
+            block = max(512, int(native_sr * 0.1))
+            stream = sd.RawInputStream(
+                samplerate=native_sr,
+                blocksize=block,
+                device=self.device_index,
+                dtype="int16",
+                channels=1,
+            )
+            return stream, native_sr, block
 
     def _run_vosk_loop(self) -> None:
         try:
@@ -357,13 +264,8 @@ class AlwaysOnVoiceEngine:
                 self._vosk_model = Model(str(VOSK_MODEL_DIR))
             self.model_loaded = True
             # Full built-in Indian-English language model (no broken unigram collapse)
-            # Two recognisers on the same audio:
-            #  * `rec` is grammar-locked: very accurate on game commands, streams word-by-word partials.
-            #  * `rec_free` is open vocabulary: only used to give Gemini the real sentence for anything else.
-            rec = KaldiRecognizer(self._vosk_model, 16000, build_command_grammar())
+            rec = KaldiRecognizer(self._vosk_model, 16000)
             rec.SetWords(False)
-            rec_free = KaldiRecognizer(self._vosk_model, 16000)
-            rec_free.SetWords(False)
         except Exception as exc:
             self.last_error = str(exc)
             self.armed = False
@@ -394,14 +296,14 @@ class AlwaysOnVoiceEngine:
                         if silent_chunks >= 35 and not self.last_error:
                             self.last_error = (
                                 "No audio detected from this mic (level near zero). "
-                                "Choose another input in the microphone list or check headset mute."
+                                "Switch to Microphone Array or check headset mute."
                             )
                     else:
                         silent_chunks = 0
                         if self.last_error and "No audio detected" in self.last_error:
                             self.last_error = None
 
-                    threshold = _speech_threshold(self.ambient_rms)
+                    threshold = max(0.008, self.ambient_rms * 2.2)
                     speaking = rms > threshold
                     if speaking:
                         hangover_blocks = 7  # 700ms tail to finish utterances cleanly
@@ -409,7 +311,7 @@ class AlwaysOnVoiceEngine:
                         hangover_blocks -= 1
                     else:
                         # Adapt noise floor gently while quiet
-                        self.ambient_rms = 0.94 * self.ambient_rms + 0.06 * min(rms, 0.012)
+                        self.ambient_rms = 0.94 * self.ambient_rms + 0.06 * min(rms, 0.02)
 
                     if self.on_audio_level:
                         self.on_audio_level(round(min(1.0, rms * 14.0), 3), speaking or hangover_blocks > 0)
@@ -423,21 +325,15 @@ class AlwaysOnVoiceEngine:
                         pcm = silence_pcm
 
                     t0 = time.perf_counter()
-                    rec_free.AcceptWaveform(pcm)
                     if rec.AcceptWaveform(pcm):
                         res = json.loads(rec.Result())
-                        text = res.get("text", "").replace("[unk]", " ").strip()
-                        text = " ".join(text.split())
-                        free_text = json.loads(rec_free.FinalResult()).get("text", "").strip()
+                        text = res.get("text", "").strip()
                         asr_ms = round((time.perf_counter() - t0) * 1000, 1)
                         last_partial = ""
-                        self.last_free_text = free_text
-                        final_text = text or free_text
-                        if final_text:
-                            self.on_partial(final_text, True, max(15.0, asr_ms))
+                        if text:
+                            self.on_partial(text, True, max(15.0, asr_ms))
                     else:
-                        part = json.loads(rec.PartialResult()).get("partial", "").replace("[unk]", " ").strip()
-                        part = " ".join(part.split())
+                        part = json.loads(rec.PartialResult()).get("partial", "").strip()
                         if part and part != last_partial and (time.perf_counter() - last_partial_ts) >= 0.08:
                             last_partial = part
                             last_partial_ts = time.perf_counter()

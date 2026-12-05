@@ -51,6 +51,8 @@ if ($existingOllama) {
 Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd '$Root'; `$env:NO_PROXY='localhost,127.0.0.1,$LanIP'; & '$Root\.venv\Scripts\uvicorn.exe' backend.main:app --reload --host 0.0.0.0 --port 8000"
 
 # 3. Start Vite Frontend on 0.0.0.0:5173
-Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd '$Root\frontend'; npm run dev -- --host 0.0.0.0 --port 5173"
+if (Test-Path "$Root\frontend\package.json") {
+    Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd '$Root\frontend'; npm run dev -- --host 0.0.0.0 --port 5173"
+}
 
 Write-Host "`nAll Clan Hub services launched!" -ForegroundColor Green
