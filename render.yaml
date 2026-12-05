@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: lexi-clash-royale-voice
+    runtime: python
+    region: singapore
+    plan: free
+    buildCommand: pip install -r requirements-cloud.txt && cd legacy/frontend && npm install && npm run build
+    startCommand: cd legacy && uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: LEXI_CLOUD_DEMO
+        value: "1"
+      - key: PYTHON_VERSION
+        value: "3.11.9"
