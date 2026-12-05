@@ -1,0 +1,40 @@
+{
+  "arena": "Arena 25 — Lumberlove Cabin (10,000–10,500 Trophies, King Level 12+, Lucky Chest Level 15)",
+  "elixir_phases": {
+    "start": 5,
+    "max": 10,
+    "1x_0_to_2min": "1 Elixir every 2.8s (~90.7 total in 3m)",
+    "2x_2_to_4min": "1 Elixir every 1.4s (final min + 1st min Overtime)",
+    "3x_4_to_5min": "1 Elixir every 0.9s (final min Overtime)",
+    "cycle_rule": "4 cards in hand + 1 Next card; playing a card puts it 4 cards back (redraw after playing 3 other cards)."
+  },
+  "meta_archetypes": [
+    "Evo P.E.K.K.A / Royal Ghost / Battle Ram Bridge Spam (fast bridge punish)",
+    "Rocket / Log Bait Control (Goblin Barrel, Dart Goblin, Princess)",
+    "Hog Rider / Royal Hogs Fast Cycle (Ice Spirit, Skeletons, The Log, Fireball)"
+  ],
+  "pro_placements": {
+    "4-3_center_pull": {
+      "tile": [9.0, 20.5],
+      "use_against": ["Hog Rider", "Ram Rider", "Battle Ram", "Royal Hogs", "Giant"],
+      "rule": "4 tiles from river, 3 tiles from lane pulls threats into BOTH Princess Towers."
+    },
+    "anti_splash_offset": {
+      "tile": [4.0, 22.5],
+      "use_against": ["Mega Knight", "Wizard", "Witch", "Executioner"],
+      "rule": "Avoid pulling heavy splash directly to center; tank on lane side."
+    },
+    "anti_balloon_high": {
+      "tile": [9.0, 19.0],
+      "use_against": ["Balloon", "Lava Hound"],
+      "rule": "Place ranged anti-air (Musketeer/Wizard/Inferno Dragon) off-tower to avoid Freeze/death-bomb value."
+    }
+  },
+  "core_rules": [
+    "Positive Elixir Trades: The Log vs Skarmy/Goblin Gang (+1), Arrows vs Minion Horde (+2), Skarmy vs Giant (+2).",
+    "King Tower Activation Discipline: Never clip enemy King Tower with spells before taking a Crown Tower.",
+    "Anti-Leaking: At 10 Elixir, cycle a cheap/medium troop in the back instead of blind bridge-rushing.",
+    "Elixir Golem gives defender +4 Elixir total (up to 7 Elixir spent on defense breaks even).",
+    "Wait for Champions/Heroes to spend ability Elixir before committing heavy spells."
+  ]
+}
